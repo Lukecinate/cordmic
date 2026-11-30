@@ -41,6 +41,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Copyright (c) ${PUBLISHER}. MIT Licens
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !define MUI_ICON   "..\src\CordMic.App\Assets\cordmic.ico"
 !define MUI_UNICON "..\src\CordMic.App\Assets\cordmic.ico"
@@ -121,6 +122,39 @@ Function un.onInit
   SetRegView 64
 FunctionEnd
 
+; Audit follow-up: the installer locks down the install folder (administrators write, users read). To never apply that
+; to a folder that holds other things (a typed path such as C:\Users\name), the folder must be named CordMic; the
+; Browse button already appends \CordMic.
+Function .onVerifyInstDir
+  ${GetFileName} "$INSTDIR" $R0
+  ${If} $R0 != "CordMic"
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Administrators and SYSTEM may write, Users may read and run. Explicit and inherited entries are removed first, so a
+; folder that a standard user created beforehand (e.g. C:\CordMic, where C:\ lets users create folders) cannot keep
+; its write access. Runs before any file is extracted, so nothing elevated is ever read from a user-writable folder.
+Function HardenInstallDir
+  ${GetFileName} "$INSTDIR" $R0
+  ${If} $R0 != "CordMic"
+    DetailPrint "Install folder is not named CordMic; folder permissions left unchanged."
+    Return
+  ${EndIf}
+  CreateDirectory "$INSTDIR"
+  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /reset /C /Q'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /C /Q'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Could not restrict the install folder permissions (icacls exit $0)."
+  ${EndIf}
+  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /setowner *S-1-5-32-544 /T /C /Q'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR\*" /reset /T /C /Q'
+  Pop $0
+FunctionEnd
+
 ; Start the tray app as the logged-in user (not elevated): explorer.exe launches it with the shell's token.
 Function LaunchUnelevated
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\CordMic.exe"'
@@ -192,6 +226,7 @@ Section "$(SecMainName)" SecMain
 
   Call RemoveLegacyUsbMic
 
+  Call HardenInstallDir
   SetOutPath "$INSTDIR"
   File /r /x "*.pdb" "..\publish\*.*"
   SetOutPath "$INSTDIR\tools"
@@ -219,7 +254,9 @@ Section "$(SecMainName)" SecMain
   Pop $0
   ${If} $0 != 0
     DetailPrint "$(TxtPsFailed)"
-    nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="CordMic (UDP 50005)" dir=in action=allow protocol=UDP localport=50005 program="$INSTDIR\CordMic.exe" remoteip=localsubnet profile=private'
+    ; Fallback rule admits loopback only (audit follow-up: never the whole local subnet). The phone link is opened
+    ; by the SYSTEM task once PowerShell setup succeeds (re-run the installer or the tray repair).
+    nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="CordMic (UDP 50005)" dir=in action=allow protocol=UDP localport=50005 program="$INSTDIR\CordMic.exe" remoteip=127.0.0.1 profile=private'
     Pop $0
   ${EndIf}
 

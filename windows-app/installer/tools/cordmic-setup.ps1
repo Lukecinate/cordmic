@@ -13,15 +13,35 @@ $ruleName = 'CordMic (UDP 50005)'
 $taskPath = '\CordMic\'
 $taskName = 'SetTetherMetric'
 $logDir   = Join-Path $env:ProgramData 'CordMic'
-# 0.6.1 (audit L6): never reuse a junction/symlink; Administrators own the folder, only Administrators and SYSTEM
-# can write, Users can read (logs). The elevated VB-CABLE helper and the SYSTEM task write here.
-$existing = Get-Item -LiteralPath $logDir -Force -ErrorAction SilentlyContinue
-if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    Remove-Item -LiteralPath $logDir -Force -ErrorAction SilentlyContinue
+# Audit follow-up: the SYSTEM task runs a copy of set-tether-metric.ps1 from here, never from the install folder
+# (which the user may have chosen, e.g. C:\CordMic, where standard users could otherwise edit it).
+$binDir   = Join-Path $logDir 'bin'
+
+# 0.6.1 (audit L6), extended: never reuse a junction/symlink; Administrators own the folder and everything in it, only
+# Administrators and SYSTEM can write, Users can read and run. The whole DACL is replaced (not merged), so entries
+# left by whoever created the folder before the installer ran are dropped, and children inherit only these entries.
+function Protect-CordMicDir([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        [IO.Directory]::Delete($Path)   # removes the link itself, never the target's contents
+    }
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users  = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $none = [System.Security.AccessControl.PropagationFlags]::None
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $none, 'Allow')))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $none, 'Allow')))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, 'ReadAndExecute', $inherit, $none, 'Allow')))
+    $acl.SetOwner($admins)
+    Set-Acl -LiteralPath $Path -AclObject $acl
+    & "$env:SystemRoot\System32\icacls.exe" $Path /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    & "$env:SystemRoot\System32\icacls.exe" (Join-Path $Path '*') /reset /T /C /Q | Out-Null
 }
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-& "$env:SystemRoot\System32\icacls.exe" $logDir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
-& "$env:SystemRoot\System32\icacls.exe" $logDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q | Out-Null
+Protect-CordMicDir $logDir
 Start-Transcript -Path (Join-Path $logDir 'setup.log') -Append | Out-Null
 
 # Pre-0.3.0 product name: its rule/task are removed too, so upgrades leave nothing behind.
@@ -49,6 +69,7 @@ function Reset-TetherAdapters {
 if ($Action -eq 'Uninstall') {
     Reset-TetherAdapters
     Remove-All
+    Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output 'CordMic: firewall rule and task removed'
     Stop-Transcript | Out-Null
     exit 0
@@ -66,7 +87,20 @@ New-NetFirewallRule -DisplayName $ruleName -Description 'CordMic: audio from the
     -RemoteAddress 127.0.0.1 -Profile Private | Out-Null
 Write-Output "firewall rule added for $exe"
 
-$script = Join-Path $InstallDir 'set-tether-metric.ps1'
+# The install folder itself is locked down too (the NSIS installer already did this before extracting files; this
+# repeats it with a full DACL replacement). Only a folder named CordMic is touched.
+$appDir = Split-Path $InstallDir -Parent
+if ((Split-Path $appDir -Leaf) -eq 'CordMic') { Protect-CordMicDir $appDir; Write-Output "install folder permissions restricted" }
+
+# Fresh admin-only copy of the task script; a stale or pre-planted bin folder is replaced, not reused.
+$bin = Get-Item -LiteralPath $binDir -Force -ErrorAction SilentlyContinue
+if ($bin -and ($bin.Attributes -band [IO.FileAttributes]::ReparsePoint)) { [IO.Directory]::Delete($binDir) }
+elseif ($bin) { Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $InstallDir 'set-tether-metric.ps1') -Destination $binDir -Force
+& "$env:SystemRoot\System32\icacls.exe" $binDir /reset /T /C /Q | Out-Null
+$script = Join-Path $binDir 'set-tether-metric.ps1'
+if (-not (Test-Path -LiteralPath $script)) { Write-Output "could not copy the task script to $binDir"; Stop-Transcript | Out-Null; exit 1 }
 $taskArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
 $sub = '&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"&gt;&lt;Select Path="Microsoft-Windows-NetworkProfile/Operational"&gt;*[System[(EventID=10000 or EventID=10001)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;'
 $xml = @"
