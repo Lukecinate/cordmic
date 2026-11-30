@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -112,8 +113,11 @@ object UpdateInstaller {
                     val confirm = if (Build.VERSION.SDK_INT >= 33)
                         intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (confirm != null) context.startActivity(confirm)
+                    // Audit follow-up: only ever launch the system package installer's confirmation screen.
+                    if (confirm != null && isSystemInstallerIntent(context, confirm)) {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(confirm)
+                    } else if (confirm != null) Log.w(TAG, "install confirmation ignored: not the system package installer")
                 } else if (status != PackageInstaller.STATUS_SUCCESS) {
                     val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                     Log.w(TAG, "install status=$status $msg")
@@ -121,9 +125,22 @@ object UpdateInstaller {
             }
         }
         val filter = IntentFilter(ACTION)
-        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
-        else ctx.registerReceiver(r, filter)
+        // Audit follow-up: not exported on every Android version. On Android 13+ this is RECEIVER_NOT_EXPORTED; on 10–12
+        // androidx registers it behind a signature-level permission that only this app holds, so other apps can no longer
+        // send it a forged install status (which used to start the Intent it carried).
+        ContextCompat.registerReceiver(ctx, r, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         return r
+    }
+
+    /**
+     * Defense in depth (the receiver is not exported, so only the platform delivers here): refuses a confirmation Intent
+     * that resolves to a non-system app. An Intent whose target is not visible to this app (package visibility) is let
+     * through, because the platform installer is not always visible to apps on Android 11+.
+     */
+    fun isSystemInstallerIntent(ctx: Context, i: Intent): Boolean {
+        val ri = try { ctx.packageManager.resolveActivity(i, 0) } catch (_: Exception) { null } ?: return true
+        val app = ri.activityInfo?.applicationInfo ?: return true
+        return app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0
     }
 
     fun signingCerts(ctx: Context, apk: File?): List<ByteArray> {
