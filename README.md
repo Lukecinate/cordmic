@@ -406,7 +406,7 @@ also requires the APK signing certificate to match the installed app and hands t
 | Hiss between words | Keep Noise cancellation on Light or Strong (both lower pauses), or lower Mic gain. Auto volume will not turn the gain up; it only turns it down if a peak would reach yellow. Keep the game's voice-activation threshold moderate. The log's `floor` shows the phone's background level (above about −50 dBFS is a noisy room or a high Mic gain) |
 | Voice too quiet | Move closer, or raise Mic gain a few dB (it can also go below 0). Auto volume will not boost a quiet voice. A warning appears below about −40 dBFS |
 | Front focus shows "unsupported" | The phone's AAudio path has no direction API. Turn on *Front focus (higher latency)* to use AudioRecord, or leave it off for the lowest latency |
-| Game ping rises or mobile data is used after plugging in the phone | *Stop using phone data…* in the tray menu (or run `C:\Program Files\CordMic\tools\set-tether-metric.ps1` as administrator), or turn off mobile data on the phone |
+| Game ping rises or mobile data is used after plugging in the phone | *Stop using phone data…* in the tray menu (or run `%ProgramData%\CordMic\bin\set-tether-metric.ps1` as administrator), or turn off mobile data on the phone |
 | Discord hears nothing | The input device must be **CABLE Output** (not CABLE Input) |
 | Audio sounds over-processed or delayed | Use *Voice recognition* on the phone. With *Voice communication*, turn off Discord's noise suppression and echo cancellation |
 | Update check fails | The PC or phone needs internet access through its normal connection (not the tether link). Downloads can also be taken from the Releases page |
@@ -532,8 +532,8 @@ settings in use. Do not attach voice recordings to public issues.
   | Offset | Size | Field |
   |---|---|---|
   | 0 | 2 | magic `"UM"` |
-  | 2 | 1 | version (1) |
-  | 3 | 1 | type: 1 AUDIO, 2 DISCOVER, 3 HELLO, 4 PING, 5 PONG, 6 BYE |
+  | 2 | 1 | version (2; 1 up to CordMic 1.1.1) |
+  | 3 | 1 | type: 1 AUDIO, 2 DISCOVER, 3 HELLO, 4 PING, 5 PONG, 6 BYE, 7 PAIR_CHALLENGE, 8 PAIR_PROOF, 9 PAIR_CONFIRM |
   | 4 | 4 | sequence number (uint32, wraps) |
   | 8 | 8 | timestamp in µs (sender's monotonic clock) |
   | 16 | 2 | PCM frame count |
@@ -548,6 +548,9 @@ settings in use. Do not attach voice recordings to public issues.
   only when asked and only to the connected PC; nothing leaves the USB link. Older apps ignore the extra bytes; the
   wire version is still 1. 0.6.0 adds a Studio bit (bit 5) to the PING flags and three diagnostics flags (capture
   silenced, Studio bypass active, device noise suppression suspected); older peers ignore them.
+  Protocol version 2 (unreleased) adds a three-message pairing handshake (types 7–9) and, inside a paired session, a
+  16-byte HMAC-SHA256 tag at the end of every datagram. Version 1 peers are refused with an update hint. See
+  [docs/SECURITY.md](docs/SECURITY.md#which-phones-the-pc-accepts).
 - **Jitter buffer.** Reorders packets by sequence number. Since 0.6.0 lost packets and underruns are concealed by
   repeating the last pitch period with a 2 ms crossfade, full level for 10 ms and then a fade (silent after 30 ms of
   continuous loss),
@@ -644,8 +647,8 @@ official install.
 | Suite | Command | Covers |
 |---|---|---|
 | Python (24 tests) | `cd windows-receiver && python -m unittest discover -s tests` | protocol, jitter buffer, output callback, UDP loopback (clean and lossy) |
-| .NET (570 tests) | `cd windows-app && dotnet test tests/CordMic.Tests` | protocol golden vectors, jitter buffer, policy simulations and drift lock, adaptive target, underrun/overflow continuity, voice chain and quality (THD+N, clicks, hiss, Strong gain flutter, whisper/fricative retention), phone diagnostics, settings sync, device tuning, updates and checksums, VB-CABLE rules, ping backoff, UDP loopback, interop with `sim_sender.py`, localization tables, 0.6.0 PLC/resampler vectors and closed-loop drift, RNNoise delay, Studio CPU and allocations, watchdog, WhisperGuard, B3 Auto volume, move-closer hint, 0.7.0 updater against a fake release server (progress, cancel, checksum mismatch, concurrent checks, no downgrade), 0.7.1 regression tests (install/check race, restore of a ready update after restart, watchdog, clean-up, monotonic schedule, font scale per DPI), portable detection, swap and rollback, settings migration, Settings catalog and layout at 100–200% DPI, 0.7.2 regression tests (layout gate and init order in every form, headless page layout, tethering diagnosis and guidance, tray update path, mic-only routing) |
-| Kotlin (114 tests) | `cd android && ./gradlew testReleaseUnitTest` | header compatibility, voice chain (delay, gain ramp, limiter, pre-gain gate, expander, Strong gain flutter, whisper/fricative retention), diagnostics block, settings sync, update parsing, English/Indonesian string parity, level meter, Studio bypass, diagnostics flags, guarded mic-direction calls, hidden-NS check, USB state (charging only / no cable), tethering screen fallback, metered update check, Robolectric screenshot renders (`-PrecordScreenshots` rewrites `docs/screenshots/android-*.png`) |
+| .NET (588 tests) | `cd windows-app && dotnet test tests/CordMic.Tests` | protocol golden vectors, jitter buffer, policy simulations and drift lock, adaptive target, underrun/overflow continuity, voice chain and quality (THD+N, clicks, hiss, Strong gain flutter, whisper/fricative retention), phone diagnostics, settings sync, device tuning, updates and checksums, VB-CABLE rules, ping backoff, UDP loopback, interop with `sim_sender.py`, localization tables, 0.6.0 PLC/resampler vectors and closed-loop drift, RNNoise delay, Studio CPU and allocations, watchdog, WhisperGuard, B3 Auto volume, move-closer hint, 0.7.0 updater against a fake release server (progress, cancel, checksum mismatch, concurrent checks, no downgrade), 0.7.1 regression tests (install/check race, restore of a ready update after restart, watchdog, clean-up, monotonic schedule, font scale per DPI), portable detection, swap and rollback, settings migration, Settings catalog and layout at 100–200% DPI, 0.7.2 regression tests (layout gate and init order in every form, headless page layout, tethering diagnosis and guidance, tray update path, mic-only routing) |
+| Kotlin (119 tests) | `cd android && ./gradlew testReleaseUnitTest` | header compatibility, voice chain (delay, gain ramp, limiter, pre-gain gate, expander, Strong gain flutter, whisper/fricative retention), diagnostics block, settings sync, update parsing, English/Indonesian string parity, level meter, Studio bypass, diagnostics flags, guarded mic-direction calls, hidden-NS check, USB state (charging only / no cable), tethering screen fallback, metered update check, Robolectric screenshot renders (`-PrecordScreenshots` rewrites `docs/screenshots/android-*.png`) |
 
 The release gates for noise reduction and Auto volume (DNSMOS, ESTOI, PESQ, LUFS) run on the shipping C# code through
 `tools/harness/` with data downloaded at test time; see [tools/harness/README.md](tools/harness/README.md).

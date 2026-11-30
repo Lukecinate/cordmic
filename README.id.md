@@ -412,7 +412,7 @@ ke installer sistem (Install diketuk sekali; "install unknown apps" mungkin dimi
 | Desis di antara kata | Biarkan noise cancellation di Ringan atau Kuat (keduanya menurunkan jeda), atau turunkan Gain mic. Volume otomatis tidak akan menaikkan gain; ia hanya menurunkannya jika puncak akan menyentuh zona kuning. Pakai ambang voice activation game yang sedang. Kolom `floor` di log menunjukkan level latar HP (di atas sekitar −50 dBFS berarti ruangan bising atau Gain mic terlalu tinggi) |
 | Suara terlalu pelan | Dekatkan HP, atau naikkan Gain mic beberapa dB (bisa juga ke bawah 0). Volume otomatis tidak akan menguatkan suara yang pelan. Peringatan muncul di bawah sekitar −40 dBFS |
 | Fokus depan "unsupported" | Jalur AAudio HP tidak punya API arah. Nyalakan *Fokus depan (latensi lebih tinggi)* untuk memakai AudioRecord, atau biarkan mati untuk latensi terendah |
-| Ping game naik atau kuota HP terpakai setelah HP dicolok | *Berhenti memakai kuota HP…* di menu tray (atau jalankan `C:\Program Files\CordMic\tools\set-tether-metric.ps1` sebagai administrator), atau matikan data seluler HP |
+| Ping game naik atau kuota HP terpakai setelah HP dicolok | *Berhenti memakai kuota HP…* di menu tray (atau jalankan `%ProgramData%\CordMic\bin\set-tether-metric.ps1` sebagai administrator), atau matikan data seluler HP |
 | Discord tidak mendengar apa-apa | Perangkat input harus **CABLE Output** (bukan CABLE Input) |
 | Suara terlalu diproses atau terlambat | Pakai *Voice recognition* di HP. Dengan *Voice communication*, matikan noise suppression dan echo cancellation Discord |
 | Pemeriksaan pembaruan gagal | PC atau HP perlu akses internet lewat koneksi biasanya (bukan link tethering). File juga bisa diunduh dari halaman Releases |
@@ -538,8 +538,8 @@ dipakai. Jangan melampirkan rekaman suara di issue publik.
   | Offset | Size | Field |
   |---|---|---|
   | 0 | 2 | magic `"UM"` |
-  | 2 | 1 | version (1) |
-  | 3 | 1 | type: 1 AUDIO, 2 DISCOVER, 3 HELLO, 4 PING, 5 PONG, 6 BYE |
+  | 2 | 1 | version (2; 1 sampai CordMic 1.1.1) |
+  | 3 | 1 | type: 1 AUDIO, 2 DISCOVER, 3 HELLO, 4 PING, 5 PONG, 6 BYE, 7 PAIR_CHALLENGE, 8 PAIR_PROOF, 9 PAIR_CONFIRM |
   | 4 | 4 | sequence number (uint32, wraps) |
   | 8 | 8 | timestamp in µs (sender's monotonic clock) |
   | 16 | 2 | PCM frame count |
@@ -554,6 +554,9 @@ dipakai. Jangan melampirkan rekaman suara di issue publik.
   dan hanya ke PC yang terhubung; tidak ada data yang keluar dari link USB. Aplikasi lama mengabaikan byte tambahan;
   versi wire tetap 1. 0.6.0 menambahkan bit Studio (bit 5) di flag PING dan tiga flag diagnostik (capture dibuat
   hening, bypass Studio aktif, dugaan peredam noise perangkat); peer lama mengabaikannya.
+  Protokol versi 2 (belum dirilis) menambahkan handshake pairing tiga pesan (tipe 7–9) dan, di dalam sesi yang sudah
+  dipasangkan, tag HMAC-SHA256 16 byte di akhir setiap datagram. Peer versi 1 ditolak dengan petunjuk untuk
+  memperbarui. Lihat [docs/SECURITY.md](docs/SECURITY.md#which-phones-the-pc-accepts).
 - **Jitter buffer.** Mengurutkan paket berdasarkan nomor urut. Sejak 0.6.0 paket hilang dan underrun disamarkan dengan
   mengulang periode pitch terakhir dengan crossfade 2 ms, level penuh selama 10 ms lalu memudar (hening setelah 30 ms
   kehilangan beruntun), dan clock drift dikoreksi oleh resampler kubik yang dikendalikan kontroler PI pada isi buffer,
@@ -647,8 +650,8 @@ lokal ditandatangani kunci debug, dan updater di aplikasi akan menolaknya sebaga
 | Suite | Perintah | Cakupan |
 |---|---|---|
 | Python (24 test) | `cd windows-receiver && python -m unittest discover -s tests` | protokol, jitter buffer, callback output, UDP loopback (bersih dan lossy) |
-| .NET (570 test) | `cd windows-app && dotnet test tests/CordMic.Tests` | vektor emas protokol, jitter buffer, simulasi kebijakan dan drift lock, target adaptif, kontinuitas underrun/overflow, voice chain dan kualitas (THD+N, klik, desis, fluktuasi gain Kuat, bisikan/konsonan tetap utuh), diagnostik HP, sinkronisasi pengaturan, tuning perangkat, pembaruan dan checksum, aturan VB-CABLE, backoff ping, UDP loopback, interop dengan `sim_sender.py`, tabel lokalisasi, vektor PLC/resampler 0.6.0 dan drift loop tertutup, delay RNNoise, CPU dan alokasi Studio, watchdog, WhisperGuard, Volume otomatis B3, pemberitahuan dekatkan HP, updater 0.7.0 dengan server rilis palsu (progres, batal, checksum tidak cocok, pemeriksaan bersamaan, tanpa downgrade), test regresi 0.7.1 (race pasang/periksa, pemulihan pembaruan siap setelah restart, watchdog, pembersihan, jadwal monotonik, skala font per DPI), deteksi portabel, penggantian file dan rollback, migrasi pengaturan, katalog dan tata letak Pengaturan pada DPI 100–200%, test regresi 0.7.2 (gerbang layout dan urutan inisialisasi di semua form, tata letak halaman tanpa layar, diagnosis tethering dan panduannya, jalur pembaruan tray, routing khusus mic) |
-| Kotlin (114 test) | `cd android && ./gradlew testReleaseUnitTest` | kompatibilitas header, voice chain (delay, ramp gain, limiter, gate sebelum gain, expander, fluktuasi gain Kuat, bisikan/konsonan tetap utuh), blok diagnostik, sinkronisasi pengaturan, parsing pembaruan, kesetaraan string Inggris/Indonesia, meter level, bypass Studio, flag diagnostik, panggilan arah mic yang dijaga, pemeriksaan peredam noise tersembunyi, status USB (hanya mengisi daya / tanpa kabel), cadangan layar tethering, pemeriksaan pembaruan di jaringan berkuota, render screenshot Robolectric (`-PrecordScreenshots` menulis ulang `docs/screenshots/android-*.png`) |
+| .NET (588 test) | `cd windows-app && dotnet test tests/CordMic.Tests` | vektor emas protokol, jitter buffer, simulasi kebijakan dan drift lock, target adaptif, kontinuitas underrun/overflow, voice chain dan kualitas (THD+N, klik, desis, fluktuasi gain Kuat, bisikan/konsonan tetap utuh), diagnostik HP, sinkronisasi pengaturan, tuning perangkat, pembaruan dan checksum, aturan VB-CABLE, backoff ping, UDP loopback, interop dengan `sim_sender.py`, tabel lokalisasi, vektor PLC/resampler 0.6.0 dan drift loop tertutup, delay RNNoise, CPU dan alokasi Studio, watchdog, WhisperGuard, Volume otomatis B3, pemberitahuan dekatkan HP, updater 0.7.0 dengan server rilis palsu (progres, batal, checksum tidak cocok, pemeriksaan bersamaan, tanpa downgrade), test regresi 0.7.1 (race pasang/periksa, pemulihan pembaruan siap setelah restart, watchdog, pembersihan, jadwal monotonik, skala font per DPI), deteksi portabel, penggantian file dan rollback, migrasi pengaturan, katalog dan tata letak Pengaturan pada DPI 100–200%, test regresi 0.7.2 (gerbang layout dan urutan inisialisasi di semua form, tata letak halaman tanpa layar, diagnosis tethering dan panduannya, jalur pembaruan tray, routing khusus mic) |
+| Kotlin (119 test) | `cd android && ./gradlew testReleaseUnitTest` | kompatibilitas header, voice chain (delay, ramp gain, limiter, gate sebelum gain, expander, fluktuasi gain Kuat, bisikan/konsonan tetap utuh), blok diagnostik, sinkronisasi pengaturan, parsing pembaruan, kesetaraan string Inggris/Indonesia, meter level, bypass Studio, flag diagnostik, panggilan arah mic yang dijaga, pemeriksaan peredam noise tersembunyi, status USB (hanya mengisi daya / tanpa kabel), cadangan layar tethering, pemeriksaan pembaruan di jaringan berkuota, render screenshot Robolectric (`-PrecordScreenshots` menulis ulang `docs/screenshots/android-*.png`) |
 
 Gerbang rilis untuk peredam noise dan Volume otomatis (DNSMOS, ESTOI, PESQ, LUFS) dijalankan pada kode C# yang dikirim
 melalui `tools/harness/` dengan data yang diunduh saat pengujian; lihat [tools/harness/README.md](tools/harness/README.md).

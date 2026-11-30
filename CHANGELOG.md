@@ -4,6 +4,54 @@ All notable changes to CordMic are documented here. Versions follow [Semantic Ve
 
 ## [Unreleased]
 
+Security fixes from an internal review of the network, pairing and installer paths. **The wire protocol moves to
+version 2: phone and PC must be updated together.** A version 1 peer (CordMic 1.1.1 or older) is refused with an
+update hint on both sides instead of failing silently. Android `versionCode` is unchanged. See
+[docs/SECURITY.md](docs/SECURITY.md).
+
+### Security
+- Phone: a HELLO from any host could move an active stream to that host. The phone now takes control packets only
+  from its PC: with a manual address only that address; on USB tethering only the tethering subnet (not the phone's
+  own address), and once streaming only the current PC; on Wi-Fi without a manual address no HELLO is followed. The
+  phone socket no longer sets `SO_REUSEADDR`.
+- PC: the active phone and pairing state were keyed by IP address only, so a second sender on the paired phone's IP
+  (another app on the phone, or a spoofed source) could inject audio or end the session. The peer lock, pairing
+  challenges and the session are now keyed by address and port.
+- Pairing v2: the code is 10 Crockford Base32 characters (50 bits, shown as `ABCDE-FGHJK`) and is stretched with
+  PBKDF2-SHA256 at 200 000 iterations (was 6 digits at 20 000, recoverable offline from one recorded exchange in
+  minutes; earlier notes calling it slow to guess were wrong). The handshake is mutual (the PC answers with a
+  PAIR_CONFIRM, type 9), and both sides derive per-direction session keys. Every packet in a paired session carries
+  a 16-byte truncated HMAC-SHA256 tag; untagged, forged, reflected and replayed packets are dropped. Pairing also
+  pauses for everyone after 20 wrong answers in 60 s, in addition to 5 per address.
+- PC: packets are accepted only when they arrive on the tethering adapter (checked with `IP_PKTINFO`), not just when
+  the source address is in its subnet.
+- PC: USB network adapters are classified by USB vendor id. Adapters from known network-chip, dock and gadget vendors,
+  and adapters not on USB, are no longer treated as the phone. Adapters from unknown vendors get a narrow trust (the
+  phone's /32 on that interface) and no route, DNS or network-category changes. Administrators can add phone vendor
+  ids in `%ProgramData%\CordMic\phone-usb-vids.txt`.
+- Firewall: the rule is bound to the phone adapters with `-InterfaceAlias`, and the installer's `netsh` fallback rule
+  admits `127.0.0.1` only instead of the whole local subnet.
+- Installer: the SYSTEM task `\CordMic\SetTetherMetric` runs an administrator-only copy of `set-tether-metric.ps1` in
+  `%ProgramData%\CordMic\bin` instead of the script in the install folder. The install folder must be named `CordMic`
+  and its ACL is reset to Administrators and SYSTEM (full control) and Users (read and execute).
+- Android: `AccessoryActivity` starts the microphone only for the system `USB_ACCESSORY_ATTACHED` action, for an
+  attached CordMic accessory the app already has permission for; `MicService` checks again before capture.
+- Android: the update-status receiver is not exported on Android 10–12 either (it was only on 13+), and an install
+  confirmation that resolves to a non-system app is not started.
+
+### Changed
+- Protocol version 2 (header byte 2). New packet type 9 PAIR_CONFIRM; paired sessions append a 16-byte tag to every
+  datagram. The Python reference receiver speaks version 2 without pairing.
+- An existing 6-digit pairing code is replaced: the PC generates a new 10-character code on first start, and the
+  phone clears the saved code, so it has to be entered once more. Pairing stays off by default, and the USB
+  tethering flow without a code is unchanged.
+- A phone with a pairing code set streams only to a PC that completes the pairing handshake, and shows a hint when
+  the PC has pairing turned off.
+- Unrecognised USB adapters no longer get the mic-only routing and network-category changes; add their vendor id to
+  `phone-usb-vids.txt` if a phone is not recognised.
+- The troubleshooting script path is now `%ProgramData%\CordMic\bin\set-tether-metric.ps1` (the `tools\` copy
+  remains for portable installs).
+
 ## [1.1.1] - 2026-11-25
 
 Manual mic gain, and a ceiling that keeps the level meter out of the yellow zone. The 1.1.0 podcast chain is

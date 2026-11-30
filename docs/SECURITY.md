@@ -2,7 +2,7 @@
 
 CordMic is a local USB-tethering audio app. This page describes the privileged
 helper introduced in 0.5.2 and how to undo what it changes, and the network
-access the apps perform (current as of 0.6.1).
+access the apps perform (current as of the unreleased protocol 2 changes).
 
 ## What the app changes
 
@@ -77,31 +77,117 @@ Exit codes: `0` success (including "already configured" and "nothing to
 restore"), `1` usage, `2` no matching VB-CABLE endpoints (the installer treats
 this as fine), `3` I/O or backup failure with no changes, `4` partial write.
 
-## Which phones the PC accepts (0.6.1)
+## Which phones the PC accepts
 
 - **Sources.** The receiver handles packets only from `127.0.0.1` and from the
-  subnet of the detected USB tethering adapter. Packets from Wi-Fi, LAN or VPN
-  hosts are dropped without a reply, and the status line says so if they keep
-  arriving. An adapter that CordMic does not recognise as USB tethering is not
-  trusted; the status then shows *Phone not on the USB cable*.
-- **One phone.** The first phone that streams becomes the peer. Until it stops
-  for 3 s or says goodbye, audio, PONG and BYE from any other address are
-  ignored.
+  tethering adapter's subnet, and only when the packet arrived on that adapter
+  (the arrival interface is read from `IP_PKTINFO`). A sender on Wi-Fi, LAN or
+  VPN is dropped without a reply even if it uses an address from the tethering
+  range, and the status line says so if such packets keep arriving.
+- **Which adapters count as the phone.** An adapter is classified by the USB
+  vendor id in its Plug and Play id:
+  - *Phone*: a known phone maker or phone chipset vendor (Google, Samsung,
+    Xiaomi, OPPO/OnePlus/realme, vivo, Huawei/Honor, Motorola, LG, Sony, ASUS,
+    Nothing, HTC, ZTE, MediaTek, Qualcomm, Unisoc and others; the list is in
+    `PhoneAdapterRules.cs` and `set-tether-metric.ps1`, which a test keeps
+    equal). An administrator can add vendor ids, one per line, in
+    `%ProgramData%\CordMic\phone-usb-vids.txt`.
+  - *Not a phone*: USB network chips, docks and gadget ids (Realtek, ASIX,
+    Microchip/SMSC, Apple, Lenovo, Dell, HP, Microsoft, Intel, Linux gadget and
+    others), and any adapter that is not on USB. These are ignored.
+  - *Unverified*: any other USB vendor. CordMic trusts only the phone's own
+    address (the adapter's gateway, as a /32) on that interface, and does not
+    change its routes, DNS or network category.
+- **One phone.** The first phone that streams becomes the peer. The lock is
+  keyed by address **and port**, so a second process on the same phone cannot
+  inject audio or end the session. Until the peer stops for 3 s or says
+  goodbye, audio, PONG and BYE from any other endpoint are ignored.
 - **Firewall.** The rule *CordMic (UDP 50005)* is created for the *Private*
-  profile and `127.0.0.1`. The SYSTEM task `\CordMic\SetTetherMetric` marks the
-  tethering network as *Private* and narrows the rule to its subnet whenever the
-  network changes, and on install or upgrade. If Windows refuses to change the
-  network category, the rule is still limited to the tethering subnet.
+  profile and `127.0.0.1`. The SYSTEM task `\CordMic\SetTetherMetric` narrows
+  it to the phone adapters' subnets (or the phone's /32 for an unverified
+  adapter) and binds it to those adapters with `-InterfaceAlias` whenever the
+  network changes, and on install or upgrade. When the PowerShell firewall
+  cmdlets are unavailable, the installer's `netsh` fallback rule admits
+  `127.0.0.1` only; it never opens the whole local subnet.
 - **Optional pairing code.** *Require a pairing code on the phone* (main window,
-  off by default) shows a 6-digit code. The phone enters it once under
-  Settings. The PC sends a random single-use challenge; the phone answers with
-  an HMAC-SHA256 proof keyed by PBKDF2-SHA256 of the code (20 000 iterations), so
-  the code itself never travels. Five wrong answers pause pairing from that
-  address for 60 s. With the option off, a phone on the tethering cable
-  connects without a code, as before.
-- **Phone side.** With a manual PC address the phone accepts control packets
-  only from that address; in automatic mode it takes settings (PING) only from
-  the PC it is streaming to.
+  off by default) shows a 10-character code such as `K7Q2M-9XPRT` (Crockford
+  Base32, 50 bits; case, spaces and dashes are ignored, and O/I/L are read as
+  0/1/1). The phone enters it once under Settings. The handshake:
+  1. The PC sends a random 16-byte challenge `Nc`.
+  2. The phone answers `Nc ‖ Np ‖ HMAC(K, "phone proof" ‖ Nc ‖ Np)` with its own
+     random `Np`, where `K = PBKDF2-SHA256(code, 200 000 iterations)`.
+  3. The PC answers `Np ‖ HMAC(K, "pc confirm" ‖ Nc ‖ Np)`, so the phone knows it
+     reached a PC that holds the same code.
+  4. Both sides derive one key per direction from `K`, `Nc` and `Np`. Every
+     later packet in both directions (audio, HELLO, PING, PONG, BYE) carries a
+     16-byte tag, the first 16 bytes of HMAC-SHA256 over the datagram. Packets
+     with a missing or wrong tag are dropped; audio more than 512 packets older
+     than the newest one and PINGs or PONGs that do not advance the sequence
+     number are dropped as replays.
+
+  The code never travels. Five wrong answers pause pairing from that address
+  for 60 s, and more than 20 wrong answers in 60 s from all addresses pause it
+  for everyone. With the option off, a phone on the tethering cable connects
+  without a code, as before. A phone that has a code set streams only to a PC
+  that completes the handshake, and shows a hint when the PC has pairing off.
+
+  *Strength.* Someone who records one handshake can test guesses offline. With
+  50 bits and 200 000 iterations an exhaustive search costs about 2 × 10^20
+  HMAC-SHA256 operations: on the order of 10^5 years on an 8-core desktop CPU
+  (about 250 guesses per second) and centuries on a current GPU. The 6-digit
+  code used up to 1.1.1 (20 000 iterations) could be recovered from one
+  recorded exchange in minutes; it should not be described as slow to guess.
+
+  *Why not a PAKE.* A password-authenticated key exchange (CPace, SPAKE2)
+  would remove offline guessing entirely, but needs elliptic-curve point
+  arithmetic that neither Android at API 29 nor .NET 8 exposes, so it would mean
+  shipping a hand-written curve implementation on both sides. A longer code
+  with a slow KDF gives a large margin for a cable-attached link and keeps both
+  implementations on platform crypto (`PBKDF2WithHmacSHA256` / `HmacSHA256` on
+  Android, `Rfc2898DeriveBytes` / `HMACSHA256` on Windows).
+
+  *Per-packet cost.* The tag adds 16 bytes to a 500-byte audio packet (about
+  3 %) and one HMAC-SHA256 per packet; signing measures under 1 µs per packet on
+  a desktop JVM and stays in the low microseconds on phone CPUs, against a 5 ms
+  packet interval. Neither side allocates per packet.
+- **Protocol version.** Pairing v2 and the tags need protocol version 2 (the
+  header's version byte). Version 1 packets (CordMic 1.1.1 or older) are not
+  accepted. The PC shows *Update CordMic on the phone* and the phone shows a
+  matching hint, instead of failing silently. Phone and PC must be updated
+  together.
+- **Phone side.** The phone accepts control packets only from its PC:
+  - With a manual PC address, only that address.
+  - On USB tethering, only addresses on the tethering subnet other than the
+    phone's own, and once it streams to a PC, only that PC. A HELLO from any
+    other host can no longer move the stream.
+  - On Wi-Fi without a manual address, no HELLO is followed.
+  - With a pairing code set, every HELLO and PING must carry a valid tag.
+
+  The phone's socket no longer sets `SO_REUSEADDR`.
+- **USB accessory start.** `AccessoryActivity` is exported because Android
+  delivers `USB_ACCESSORY_ATTACHED` to it. It starts the microphone only for
+  that system action, for an accessory that identifies as CordMic, that is
+  currently attached, and for which the app already holds USB permission.
+  `MicService` repeats the check before it starts capture.
+- **Update status receiver.** The receiver for package-installer status is
+  registered as not exported on every Android version. Up to 1.1.1 the flag
+  was applied only on Android 13+, so on Android 10–12 another app could send
+  it a forged status carrying an Intent to start. On 10–12 the receiver is now
+  guarded by a signature-level permission that only CordMic holds (androidx
+  `ContextCompat.RECEIVER_NOT_EXPORTED`). In addition, a confirmation Intent
+  that resolves to a non-system app is not started.
+
+## Installer and the SYSTEM task
+
+- The install folder must be named `CordMic`. The installer resets its ACL to
+  Administrators and SYSTEM (full control) and Users (read and execute), with
+  inheritance from the parent removed, before copying files, so a folder the
+  user created beforehand cannot keep extra write access.
+- The scheduled task `\CordMic\SetTetherMetric` runs as SYSTEM. It runs a copy
+  of `set-tether-metric.ps1` in `%ProgramData%\CordMic\bin`, which is recreated
+  on every install with the same administrator-only ACL. It never runs a script
+  from the user-chosen install folder. The copy in `tools\` remains for manual
+  use.
 
 ## Downloaded installers (0.6.1)
 
