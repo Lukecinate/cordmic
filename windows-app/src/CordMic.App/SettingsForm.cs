@@ -456,7 +456,7 @@ internal static class RowFactory
             case "pairing":
                 return new ToggleRow(f, T(item.LabelKey), H(item), () => app.PairingEnabled, v => app.SetPairing(v))
                 {
-                    Extra = () => app.PairingCode is { } pc ? L.T("set.pairing.code", pc[..3] + " " + pc[3..])
+                    Extra = () => app.PairingCode is { } pc ? L.T("set.pairing.code", Pairing.Format(pc))
                         + (app.PairingWaitingFor is { } wf ? "\n" + L.T("ui.pair.waiting", wf) : "") : null,
                     ExtraLink = (L.T("ui.pair.new"), () => app.NewPairingCode()),
                 };

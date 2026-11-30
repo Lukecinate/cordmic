@@ -147,7 +147,10 @@ class MainActivity : AppCompatActivity() {
         migrateUserLocks(p)
         ip.setText(p.getString("ip", ""))
         port.setText(p.getInt("port", Protocol.DEFAULT_PORT).toString())
-        pairCode.setText(p.getString("pairCode", ""))
+        // Protocol v2: a saved 6-digit code (CordMic 1.1.1 and older) no longer works; it is cleared so Start is not
+        // blocked, and the PC asks for its new 10-character code.
+        val savedCode = p.getString("pairCode", "").orEmpty()
+        pairCode.setText(if (savedCode.length == 6 && savedCode.all(Char::isDigit)) "" else Pairing.format(savedCode))
         presetIndex = p.getInt("preset", 0).coerceIn(0, presets.lastIndex)
         aaudio.isChecked = p.getBoolean("aaudio", true)
         frontFocus.isChecked = p.getBoolean("frontFocus", true)
@@ -306,12 +309,23 @@ class MainActivity : AppCompatActivity() {
         handler.post { if (!isFinishing && !isDestroyed) block() }
     }
 
-    /** The PC asks for a pairing code (0.6.1): open Settings once and point at the field. */
+    /**
+     * Pairing problems (protocol v2): the PC asks for a code, the phone has a code but the PC does not ask for one, or
+     * the PC app is too old. Opens Settings once and points at the code field with the reason.
+     */
     private fun showPairingHint() {
-        val needed = MicService.current?.pairingNeeded == true
-        if (needed && !pairHintShown) {
+        val s = MicService.current
+        val msg = when {
+            s == null -> null
+            s.pcOutdated -> R.string.pc_outdated
+            s.pairingNeeded -> R.string.pairing_needed
+            s.pcWithoutPairing -> R.string.pairing_pc_off
+            else -> null
+        }
+        val needed = msg != null
+        if (needed && (!pairHintShown || pairCodeLayout.error != getString(msg!!))) {
             pairHintShown = true
-            pairCodeLayout.error = getString(R.string.pairing_needed)
+            pairCodeLayout.error = getString(msg!!)
             settingsOverride = true
             render(currentState(), immediate = true)
         } else if (!needed && pairHintShown) {

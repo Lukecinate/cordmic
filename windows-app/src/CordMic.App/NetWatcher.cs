@@ -2,16 +2,28 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using CordMic.Core;
+using Microsoft.Win32;
 
 namespace CordMic.App;
 
 internal sealed record TetherAdapter(string Id, string Name, string Description, int IfIndex,
-                                     IPAddress? LocalIp, IPAddress? PhoneIp, bool CarriesInternet, int PrefixLength = 24)
+                                     IPAddress? LocalIp, IPAddress? PhoneIp, bool CarriesInternet, int PrefixLength = 24,
+                                     TetherAdapterKind Kind = TetherAdapterKind.Phone, ushort? VendorId = null)
 {
-    public string Key => $"{Id}|{LocalIp}/{PrefixLength}|{PhoneIp}|{CarriesInternet}";
+    public string Key => $"{Id}|{LocalIp}/{PrefixLength}|{PhoneIp}|{CarriesInternet}|{Kind}";
 
     /// <summary>The tether link's IPv4 subnet (0.6.1: the receiver accepts phones only from here and loopback).</summary>
     public Ipv4Subnet? Subnet => LocalIp is { } ip ? Ipv4Subnet.From(ip, PrefixLength is > 0 and <= 32 ? PrefixLength : 24) : null;
+
+    /// <summary>
+    /// What the receiver trusts on this adapter (protocol v2): the tether subnet, only on this interface. For an adapter
+    /// that could not be confirmed as a phone, only the phone's own address (gateway / DHCP server) on this interface.
+    /// </summary>
+    public TrustedLink? Link => IfIndex < 0 ? null
+        : Kind == TetherAdapterKind.Phone ? (Subnet is { } sn ? new TrustedLink(sn, IfIndex) : null)
+        : PhoneIp is { } ip ? new TrustedLink(Ipv4Subnet.From(ip, 32), IfIndex) : null;
+
+    public string VendorText => VendorId is { } v ? $"VID {v:X4}" : "VID unknown";
 }
 
 /// <summary>
@@ -51,7 +63,7 @@ internal sealed class NetWatcher : IDisposable
         Current = found;
         log(found is null
             ? "tether adapter: none"
-            : $"tether adapter: {found.Description} ({found.Name}) local={found.LocalIp}/{found.PrefixLength} phone={found.PhoneIp} internetViaPhone={found.CarriesInternet}");
+            : $"tether adapter: {found.Description} ({found.Name}) local={found.LocalIp}/{found.PrefixLength} phone={found.PhoneIp} internetViaPhone={found.CarriesInternet} kind={found.Kind} ({found.VendorText})");
         Changed?.Invoke(found);
     }
 
@@ -66,6 +78,10 @@ internal sealed class NetWatcher : IDisposable
         {
             if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
             if (!DeviceRules.IsTetheringAdapter(ni.Description, ni.Name)) continue;
+            // Audit follow-up: the name alone also matches USB Ethernet adapters and docks on the same in-box driver.
+            string? pnp = PnpInstanceId(ni.Id);
+            var kind = PhoneAdapterRules.Classify(pnp, ExtraPhoneVendors());
+            if (kind == TetherAdapterKind.NotPhone) continue;
             bool up = ni.OperationalStatus == OperationalStatus.Up;
             if (!up) { candidates?.Add(new TetherAdapterInfo(DeviceNames.Clean(ni.Description), DeviceNames.Clean(ni.Name), false, false)); continue; }
             var ip = ni.GetIPProperties();
@@ -80,10 +96,40 @@ internal sealed class NetWatcher : IDisposable
             var phone = ip.GatewayAddresses.Select(g => g.Address).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any))
                         ?? ip.DhcpServerAddresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
             result = new TetherAdapter(ni.Id, DeviceNames.Clean(ni.Name), DeviceNames.Clean(ni.Description), idx, local, phone,
-                                       haveBest && idx >= 0 && best == (uint)idx, prefix);
+                                       haveBest && idx >= 0 && best == (uint)idx, prefix, kind, PhoneAdapterRules.VendorId(pnp));
             if (candidates is null) break;
         }
         return result;
+    }
+
+    /// <summary>PnP device instance ID of a network adapter (readable by standard users), or null.</summary>
+    private static string? PnpInstanceId(string adapterId)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(
+                $@"SYSTEM\CurrentControlSet\Control\Network\{{4D36E972-E325-11CE-BFC1-08002BE10318}}\{adapterId}\Connection");
+            return k?.GetValue("PnPInstanceId") as string;
+        }
+        catch (Exception) { return null; }
+    }
+
+    private static IReadOnlyList<ushort>? _extraVendors;
+    private static DateTime _extraVendorsRead = DateTime.MinValue;
+
+    /// <summary>Administrator-maintained extra phone vendor IDs (%ProgramData%\CordMic\phone-usb-vids.txt), re-read every minute.</summary>
+    private static IReadOnlyList<ushort> ExtraPhoneVendors()
+    {
+        if (_extraVendors is not null && DateTime.UtcNow - _extraVendorsRead < TimeSpan.FromMinutes(1)) return _extraVendors;
+        IReadOnlyList<ushort> list = Array.Empty<ushort>();
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CordMic", "phone-usb-vids.txt");
+            if (File.Exists(path)) list = PhoneAdapterRules.ParseExtraVendors(File.ReadAllText(path));
+        }
+        catch (Exception) { }
+        _extraVendorsRead = DateTime.UtcNow;
+        return _extraVendors = list;
     }
 
     private static bool IsLinkLocal(IPAddress a) { var b = a.GetAddressBytes(); return b.Length == 4 && b[0] == 169 && b[1] == 254; }

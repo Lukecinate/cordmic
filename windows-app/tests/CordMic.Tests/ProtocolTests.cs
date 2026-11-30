@@ -7,7 +7,7 @@ public class ProtocolTests
     public void HeaderLayoutMatchesPythonAndAndroid()
     {
         var b = Protocol.Encode(Protocol.TPing, 0x01020304, 0x1122334455667788UL);
-        Assert.Equal("554d010404030201887766554433221100000000", Convert.ToHexString(b).ToLowerInvariant());
+        Assert.Equal("554d020404030201887766554433221100000000", Convert.ToHexString(b).ToLowerInvariant());
     }
 
     [Fact]
@@ -38,8 +38,14 @@ public class ProtocolTests
         Assert.False(Protocol.TryDecode(bad, out _, out var e2)); Assert.Equal("bad magic", e2);
         var mismatch = Protocol.Encode(Protocol.TAudio, 1, 1, new byte[10], 240, Protocol.MakeFlags());
         Assert.False(Protocol.TryDecode(mismatch, out _, out _));
-        var v2 = Protocol.Encode(Protocol.TPing, 1, 1); v2[2] = 2;
-        Assert.False(Protocol.TryDecode(v2, out _, out _));
+        var v3 = Protocol.Encode(Protocol.TPing, 1, 1); v3[2] = 3;
+        Assert.False(Protocol.TryDecode(v3, out _, out _));
+        // Protocol v2: a version-1 packet (CordMic 1.1.1 or older) is rejected with a clear reason and recognised.
+        var v1 = Protocol.Encode(Protocol.TPing, 1, 1); v1[2] = 1;
+        Assert.False(Protocol.TryDecode(v1, out _, out var e3));
+        Assert.Contains("version 1", e3);
+        Assert.True(Protocol.IsLegacyPacket(v1));
+        Assert.False(Protocol.IsLegacyPacket(v3));
     }
 
     [Fact]

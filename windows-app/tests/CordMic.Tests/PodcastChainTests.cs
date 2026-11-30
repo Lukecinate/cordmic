@@ -531,7 +531,7 @@ public class Release110Tests
         var gradle = File.ReadAllText(Path.Combine(root, "android/app/build.gradle.kts"));
         Assert.Contains("versionCode = 27", gradle);
         Assert.Contains("versionName = \"1.1.1\"", gradle);
-        Assert.Equal(1, Protocol.Version);
+        Assert.Equal(2, Protocol.Version); // protocol v2 (audit follow-up) ships with the next release
         Assert.False(CordMic.Core.Usb.UsbEngineGate.HardwareGateGm1Passed);
     }
 }

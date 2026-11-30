@@ -6,16 +6,22 @@ import java.nio.ByteOrder
 /** Wire protocol shared with windows-receiver/cordmic_receiver/protocol.py (20-byte LE header). */
 object Protocol {
     const val HEADER_SIZE = 20
-    const val VERSION: Byte = 1
+    /**
+     * Protocol version 2 (after 1.1.1): pairing v2 with mutual proof and per-packet tags ([Pairing], [PacketAuth]).
+     * Phone and PC must both run version 2. A version-1 packet from an older PC app is ignored and reported to the user.
+     */
+    const val VERSION: Byte = 2
+    const val LEGACY_VERSION: Byte = 1
     const val T_AUDIO: Byte = 1
     const val T_DISCOVER: Byte = 2
     const val T_HELLO: Byte = 3
     const val T_PING: Byte = 4
     const val T_PONG: Byte = 5
     const val T_BYE: Byte = 6
-    /** 0.6.1 pairing: PC → phone 16-byte nonce; phone → PC nonce ‖ 16-byte MAC (see [Pairing]). Older PCs never send it. */
+    /** Pairing (see [Pairing]): PC → phone challenge, phone → PC proof, PC → phone confirm (the PC proves the code). */
     const val T_PAIR_CHALLENGE: Byte = 7
     const val T_PAIR_PROOF: Byte = 8
+    const val T_PAIR_CONFIRM: Byte = 9
     const val DEFAULT_PORT = 50005
 
     /**
@@ -164,6 +170,10 @@ object Protocol {
     }
 
     class Header(val type: Byte, val seq: Int, val tsUs: Long)
+
+    /** A well-formed header from CordMic 1.1.1 or older (protocol version 1). */
+    fun isLegacy(buf: ByteArray, len: Int): Boolean =
+        len >= HEADER_SIZE && buf[0] == 'U'.code.toByte() && buf[1] == 'M'.code.toByte() && buf[2] == LEGACY_VERSION
 
     fun parse(buf: ByteArray, len: Int): Header? {
         if (len < HEADER_SIZE || buf[0] != 'U'.code.toByte() || buf[1] != 'M'.code.toByte() || buf[2] != VERSION) return null

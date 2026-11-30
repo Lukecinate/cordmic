@@ -36,28 +36,48 @@ public readonly record struct Ipv4Subnet(uint Network, int Prefix)
 }
 
 /// <summary>
+/// A trusted link: an IPv4 network that is accepted only when the datagram arrived on a given interface.
+/// <paramref name="InterfaceIndex"/> &lt; 0 means "any interface" (tests and tools; the app always binds the link).
+/// </summary>
+public readonly record struct TrustedLink(Ipv4Subnet Subnet, int InterfaceIndex = -1)
+{
+    public bool Admits(IPAddress address, int arrivalInterface) =>
+        Subnet.Contains(address) && (InterfaceIndex < 0 || arrivalInterface == InterfaceIndex);
+
+    public override string ToString() => InterfaceIndex < 0 ? Subnet.ToString() : $"{Subnet} on interface {InterfaceIndex}";
+}
+
+/// <summary>
 /// Who may talk to the receiver (0.6.1, audit H1). Immutable; the app swaps in a new instance when the USB tethering
 /// adapter changes or the pairing code is switched. Loopback is always trusted (local tools and tests).
+/// Since protocol version 2 a source address alone is not enough: the app binds each tether subnet to the adapter's
+/// interface index, and the receiver checks the interface a datagram arrived on (IP_PKTINFO), so a host on another
+/// network cannot get in by forging a tether-subnet source address.
 /// </summary>
 public sealed class SourcePolicy
 {
-    private readonly Ipv4Subnet[] _subnets;
+    private readonly TrustedLink[] _links;
 
     public SourcePolicy(IEnumerable<Ipv4Subnet>? tetherSubnets = null, byte[]? pairingKey = null, bool anySource = false,
                         bool trustLoopback = true)
+        : this(tetherSubnets?.Select(s => new TrustedLink(s)), pairingKey, anySource, trustLoopback) { }
+
+    public SourcePolicy(IEnumerable<TrustedLink>? links, byte[]? pairingKey = null, bool anySource = false,
+                        bool trustLoopback = true)
     {
         TrustLoopback = trustLoopback;
-        _subnets = tetherSubnets?.ToArray() ?? Array.Empty<Ipv4Subnet>();
+        _links = links?.ToArray() ?? Array.Empty<TrustedLink>();
         if (pairingKey is not null && pairingKey.Length != Pairing.KeySize) throw new ArgumentException("bad pairing key", nameof(pairingKey));
         PairingKey = pairingKey;
         AnySource = anySource;
     }
 
     /// <summary>Loopback only, no pairing: the default until the app reports the tether adapter.</summary>
-    public static SourcePolicy LoopbackOnly { get; } = new();
+    public static SourcePolicy LoopbackOnly { get; } = new((IEnumerable<TrustedLink>?)null);
 
-    public IReadOnlyList<Ipv4Subnet> Subnets => _subnets;
-    /// <summary>Set: a peer must answer a pairing challenge first.</summary>
+    public IReadOnlyList<Ipv4Subnet> Subnets => _links.Select(l => l.Subnet).ToArray();
+    public IReadOnlyList<TrustedLink> Links => _links;
+    /// <summary>Set: a peer must complete the pairing handshake first, and every packet of its session is authenticated.</summary>
     public byte[]? PairingKey { get; }
     public bool PairingRequired => PairingKey is not null;
     /// <summary>Developer harness only: accept every source address (still subject to pairing and the peer lock).</summary>
@@ -65,13 +85,17 @@ public sealed class SourcePolicy
     /// <summary>Loopback is trusted (always in the app; tests turn it off to emulate a second host on 127.0.0.x).</summary>
     public bool TrustLoopback { get; }
 
-    public bool IsTrustedNetwork(IPAddress address)
+    /// <summary>
+    /// <paramref name="arrivalInterface"/> is the interface index the datagram arrived on, or -1 when unknown. A link
+    /// bound to an interface never admits a datagram whose arrival interface is unknown.
+    /// </summary>
+    public bool IsTrustedNetwork(IPAddress address, int arrivalInterface = -1)
     {
         if (AnySource || (TrustLoopback && IPAddress.IsLoopback(address))) return true;
-        foreach (var s in _subnets) if (s.Contains(address)) return true;
+        foreach (var l in _links) if (l.Admits(address, arrivalInterface)) return true;
         return false;
     }
 
     public override string ToString() =>
-        (AnySource ? "any source" : "loopback" + string.Concat(_subnets.Select(s => ", " + s))) + (PairingRequired ? ", pairing code required" : "");
+        (AnySource ? "any source" : "loopback" + string.Concat(_links.Select(s => ", " + s))) + (PairingRequired ? ", pairing code required" : "");
 }

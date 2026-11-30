@@ -37,7 +37,7 @@ class Streamer(context: Context, private val cfg: Config) {
         val autoOptimize: Boolean = true,
         val userSetGain: Boolean = false,
         val upgradeGainNudge: Boolean = false,
-        /** 0.6.1: 6-digit pairing code, only needed when the PC asks for one. */
+        /** Pairing code (10 characters since protocol v2). When set, the phone streams only to a PC that proves it. */
         val pairingCode: String? = null,
     )
 
@@ -102,7 +102,10 @@ class Streamer(context: Context, private val cfg: Config) {
     private var audioThread: Thread? = null
     private var ctlThread: Thread? = null
     @Volatile private var manualAddr: InetAddress? = null
-    // 0.6.1 pairing state (control thread only, except the volatile UI flags).
+    // Pairing state, protocol v2 (control thread only, except the volatile fields).
+    private val pairCode: String? = Pairing.normalize(cfg.pairingCode)
+    /** A pairing code is set: audio goes only to a PC that completed the handshake, and every packet is tagged. */
+    private val secure = pairCode != null
     private var pairKey: ByteArray? = null
     private var challengesSinceHello = 0
     @Volatile private var pairingAskedAt = 0L
@@ -110,6 +113,30 @@ class Streamer(context: Context, private val cfg: Config) {
     /** The PC asked for a pairing code in the last 5 s and none is set, or the one set is not accepted. */
     val pairingNeeded: Boolean
         get() = pairingStuck && SystemClock.elapsedRealtime() - pairingAskedAt < 5000
+
+    /** Authenticated session with one PC (protocol v2). Written by the control thread, read by the capture thread. */
+    private class PcSession(val pc: InetAddress, val keys: Pairing.SessionKeys)
+    @Volatile private var session: PcSession? = null
+    private var pendingNc: ByteArray? = null
+    private var pendingNp: ByteArray? = null
+    private var pendingFrom: InetAddress? = null
+    private var ctlSession: PcSession? = null
+    private var ctlRx: PacketAuth? = null
+    private var ctlTx: PacketAuth? = null
+    private var lastPingSeq: Int? = null
+    private var hellosWithoutChallenge = 0
+    private var lastUnicastDiscover = 0L
+    @Volatile private var pcNoPairingAt = 0L
+    @Volatile private var pcOutdatedAt = 0L
+    /** USB tether interface the socket is bound to (auto mode); only the PC on this link may control the phone. */
+    @Volatile private var linkIface: TetherNet.Iface? = null
+
+    /** A pairing code is set here, but the PC (seen in the last 5 s) does not ask for one; nothing is streamed. */
+    val pcWithoutPairing: Boolean
+        get() = pcNoPairingAt != 0L && SystemClock.elapsedRealtime() - pcNoPairingAt < 5000
+    /** A PC running CordMic 1.1.1 or older (protocol version 1) was heard in the last 5 s. */
+    val pcOutdated: Boolean
+        get() = pcOutdatedAt != 0L && SystemClock.elapsedRealtime() - pcOutdatedAt < 5000
 
     fun start() {
         if (running) return
@@ -134,11 +161,12 @@ class Streamer(context: Context, private val cfg: Config) {
         // A capture read blocked in the driver can outlive the join. The next session then waits for this thread to
         // release the microphone (captureLock) instead of failing to open it (0.6.1, audit L8).
         if (audioThread?.isAlive == true) Log.w(TAG, "capture thread still in a read after 1 s; next session will wait for it")
-        val s = sock; val t = target
-        if (s != null && t != null) try {
-            val b = ByteArray(Protocol.HEADER_SIZE)
+        val s = sock; val t = target; val ss = session
+        if (s != null && t != null && (!secure || ss != null)) try {
+            val b = ByteArray(Protocol.HEADER_SIZE + PacketAuth.TAG_SIZE)
             Protocol.writeHeader(b, Protocol.T_BYE, 0, 0, 0, 0)
-            s.send(DatagramPacket(b, b.size, t))
+            val n = if (ss != null) PacketAuth(ss.keys.phoneToPc).sign(b, Protocol.HEADER_SIZE) else Protocol.HEADER_SIZE
+            s.send(DatagramPacket(b, n, t))
         } catch (_: Exception) {}
         try { usbSink?.sendBye() } catch (_: Exception) {}
         try { usbSink?.close() } catch (_: Exception) {}
@@ -227,6 +255,7 @@ class Streamer(context: Context, private val cfg: Config) {
             s.soTimeout = 500
             s.sendBufferSize = 64 * 1024
             Log.i(TAG, "socket on ${iface?.name} ${s.localSocketAddress}")
+            linkIface = iface
             sock = s
             s
         } catch (e: Exception) {
@@ -234,8 +263,10 @@ class Streamer(context: Context, private val cfg: Config) {
         }
     }
 
+    // No SO_REUSEADDR (audit follow-up): with it another app could bind the same address and port and send as CordMic.
+    // UDP has no TIME_WAIT, so a restarted session can rebind without it.
     private fun bindOrNull(addr: InetSocketAddress): DatagramSocket? = try {
-        DatagramSocket(null).apply { reuseAddress = true; bind(addr) }
+        DatagramSocket(null).apply { reuseAddress = false; bind(addr) }
     } catch (e: Exception) {
         Log.w(TAG, "bind $addr: $e"); null
     }
@@ -244,6 +275,7 @@ class Streamer(context: Context, private val cfg: Config) {
         val b = ByteArray(Protocol.HEADER_SIZE)
         Protocol.writeHeader(b, Protocol.T_DISCOVER, 0, nowUs(), 0, 0)
         val iface = TetherNet.find()
+        manualAddr?.let { try { s.send(DatagramPacket(b, b.size, it, cfg.port)) } catch (_: Exception) {} ; return }
         val dests = listOfNotNull(iface?.broadcast, InetAddress.getByName("255.255.255.255"))
         for (d in dests) try { s.send(DatagramPacket(b, b.size, d, cfg.port)) } catch (_: Exception) {}
     }
@@ -260,8 +292,10 @@ class Streamer(context: Context, private val cfg: Config) {
     }
 
     private fun captureLoop() {
-        val buf = ByteArray(Protocol.HEADER_SIZE + cfg.frames * 2)
+        val buf = ByteArray(Protocol.HEADER_SIZE + cfg.frames * 2 + PacketAuth.TAG_SIZE)
         val pkt = DatagramPacket(buf, buf.size)
+        var txSession: PcSession? = null
+        var txAuth: PacketAuth? = null
         var flags = Protocol.flags(1, 0)
         var engine: CaptureEngine? = null
         var seq = 0
@@ -338,8 +372,11 @@ class Streamer(context: Context, private val cfg: Config) {
             val s = if (usbUp) null else (sock ?: if (now - lastSockTry > 1000) { lastSockTry = now; ensureSocket() } else null)
             if (!usbUp && s == null) { state = State.WAITING_TETHER; targetAddress = null; continue }
             val auto = cfg.manualHost.isNullOrBlank()
-            if (auto && target != null && now - lastHeard > 3000) { target = null; Log.i(TAG, "PC timeout, rediscover") }
-            val t = target
+            if (auto && target != null && now - lastHeard > 3000) { target = null; session = null; Log.i(TAG, "PC timeout, rediscover") }
+            if (!auto && secure && session != null && now - lastHeard > 3000) { session = null; Log.i(TAG, "PC session timeout, pairing again") }
+            val ss = session
+            // Protocol v2: with a pairing code, audio goes only to the PC that proved the code (PAIR_CONFIRM).
+            val t = if (secure && (ss == null || target?.address != ss.pc)) null else target
             if (!usbUp && t == null) {
                 state = State.SEARCHING; targetAddress = null
                 if (now - lastDiscover > 500) { lastDiscover = now; sendDiscover(s!!) }
@@ -355,7 +392,12 @@ class Streamer(context: Context, private val cfg: Config) {
                 continue
             }
             val udp = s ?: continue
-            pkt.setData(buf, 0, Protocol.HEADER_SIZE + n * 2)
+            var len = Protocol.HEADER_SIZE + n * 2
+            if (ss != null) {
+                if (ss !== txSession) { txSession = ss; txAuth = PacketAuth(ss.keys.phoneToPc) }
+                len = txAuth!!.sign(buf, len)
+            }
+            pkt.setData(buf, 0, len)
             pkt.socketAddress = t
             try {
                 udp.send(pkt); sent++
@@ -364,7 +406,7 @@ class Streamer(context: Context, private val cfg: Config) {
                 sendErrors++
                 Log.w(TAG, "send: $e")
                 udp.close(); sock = null
-                if (auto) target = null
+                if (auto) { target = null; session = null }
             }
         }
         platformNs.release()
@@ -413,36 +455,74 @@ class Streamer(context: Context, private val cfg: Config) {
         peerGainExt = c.hasGainExt
     }
 
-        /** Handles HELLO (discovery reply) and PING (RTT) from the PC. */
+    /**
+     * Handles HELLO (discovery reply), PING (RTT and settings) and pairing from the PC. Protocol v2: only the PC on the
+     * USB tether link (or the manual address) is heard, a HELLO never moves a running stream to another address, and
+     * with a pairing code set every HELLO/PING must carry a valid session tag.
+     */
     private fun controlLoop() {
         // PING -> PONG latency is part of the RTT the PC shows; at default priority this thread could wait
         // behind other apps while the phone is busy. Audio priority keeps the reply prompt (it only sleeps in receive()).
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val rb = ByteArray(256)
+        // Derive the pairing key once, before the first challenge arrives (PBKDF2, a fraction of a second).
+        if (secure) try { pairKey = Pairing.deriveKey(pairCode!!) } catch (e: Exception) { Log.w(TAG, "pairing key: $e") }
+        val rb = ByteArray(512)
         val rp = DatagramPacket(rb, rb.size)
         val tb = ByteArray(Protocol.HEADER_SIZE + 128)
+        val tbSigned = ByteArray(tb.size + PacketAuth.TAG_SIZE)
         while (running) {
             val s = sock
             if (s == null || s.isClosed) { SystemClock.sleep(100); continue }
             try {
                 rp.setData(rb, 0, rb.size)
                 s.receive(rp)
-                val h = Protocol.parse(rb, rp.length) ?: continue
-                if (!ControlFilter.accept(h.type, rp.address, manualAddr, target?.address)) continue
+                var len = rp.length
+                val from = rp.address
+                val link = if (manualAddr == null) linkIface else null
+                if (Protocol.isLegacy(rb, len)) {
+                    if (ControlFilter.accept(rb[3], from, manualAddr, target?.address, link)) {
+                        if (pcOutdatedAt == 0L || SystemClock.elapsedRealtime() - pcOutdatedAt > 10_000)
+                            Log.i(TAG, "ignored protocol-1 packets from $from: update CordMic on the PC")
+                        pcOutdatedAt = SystemClock.elapsedRealtime()
+                    }
+                    continue
+                }
+                val h = Protocol.parse(rb, len) ?: continue
+                if (!ControlFilter.accept(h.type, from, manualAddr, target?.address, link)) continue
+                if (h.type == Protocol.T_PAIR_CHALLENGE) { onPairChallenge(s, rb, len, rp.socketAddress); continue }
+                if (h.type == Protocol.T_PAIR_CONFIRM) { if (secure) onPairConfirm(rb, len, from); continue }
+                var auth: PacketAuth? = null
+                if (secure) {
+                    val ss = session
+                    if (ss != null && ss !== ctlSession) {
+                        ctlSession = ss; ctlRx = PacketAuth(ss.keys.pcToPhone); ctlTx = PacketAuth(ss.keys.phoneToPc); lastPingSeq = null
+                    }
+                    if (ss == null || from != ss.pc || !ctlRx!!.verify(rb, len)) {
+                        if (h.type == Protocol.T_HELLO && ss == null) onUnauthenticatedHello(s, from)
+                        continue
+                    }
+                    len -= PacketAuth.TAG_SIZE
+                    auth = ctlTx
+                }
                 when (h.type) {
-                    Protocol.T_PAIR_CHALLENGE -> onPairChallenge(s, rb, rp.length, rp.socketAddress)
                     Protocol.T_HELLO -> {
                         lastHeard = SystemClock.elapsedRealtime()
                         challengesSinceHello = 0; pairingStuck = false
                         if (cfg.manualHost.isNullOrBlank()) {
-                            val from = InetSocketAddress(rp.address, cfg.port)
-                            if (target != from) Log.i(TAG, "PC found at $from")
-                            target = from
+                            val pc = InetSocketAddress(from, cfg.port)
+                            if (target != pc) Log.i(TAG, "PC found at $pc")
+                            target = pc
                         }
                     }
                     Protocol.T_PING -> {
+                        if (auth != null) {
+                            // Inside a session a PING must be newer than the last one (a replay cannot reapply settings).
+                            val last = lastPingSeq
+                            if (last != null && h.seq - last <= 0) continue
+                            lastPingSeq = h.seq
+                        }
                         lastHeard = SystemClock.elapsedRealtime()
-                        Protocol.readPingControl(rb, rp.length)?.let { c ->
+                        Protocol.readPingControl(rb, len)?.let { c ->
                             applyPing(c)
                         }
                         val st = engineStats
@@ -466,7 +546,11 @@ class Streamer(context: Context, private val cfg: Config) {
                             writeGainExt = peerGainExt,
                         )
                         Protocol.writeHeader(tb, Protocol.T_PONG, h.seq, h.tsUs, 0, 0)
-                        s.send(DatagramPacket(tb, Protocol.HEADER_SIZE + n, rp.socketAddress))
+                        val plain = Protocol.HEADER_SIZE + n
+                        if (auth != null) {
+                            System.arraycopy(tb, 0, tbSigned, 0, plain)
+                            s.send(DatagramPacket(tbSigned, auth.sign(tbSigned, plain), rp.socketAddress))
+                        } else s.send(DatagramPacket(tb, plain, rp.socketAddress))
                     }
                 }
             } catch (_: SocketTimeoutException) {
@@ -476,26 +560,64 @@ class Streamer(context: Context, private val cfg: Config) {
         }
     }
 
+    /**
+     * With a code set, an unauthenticated HELLO only means "a PC is there": ask it for a challenge with a unicast
+     * DISCOVER. A PC that keeps answering HELLO instead does not have pairing on; the UI says so.
+     */
+    private fun onUnauthenticatedHello(s: DatagramSocket, from: InetAddress) {
+        val now = SystemClock.elapsedRealtime()
+        if (++hellosWithoutChallenge >= 4) {
+            if (pcNoPairingAt == 0L || now - pcNoPairingAt > 10_000) Log.i(TAG, "PC at $from does not ask for a pairing code; not streaming")
+            pcNoPairingAt = now
+        }
+        if (now - lastUnicastDiscover < 500) return
+        lastUnicastDiscover = now
+        val b = ByteArray(Protocol.HEADER_SIZE)
+        Protocol.writeHeader(b, Protocol.T_DISCOVER, 0, nowUs(), 0, 0)
+        try { s.send(DatagramPacket(b, b.size, from, cfg.port)) } catch (_: Exception) {}
+    }
+
     /** Answers a PC pairing challenge with the configured code; flags the UI when no code is set or it is refused. */
     private fun onPairChallenge(s: DatagramSocket, rb: ByteArray, len: Int, from: java.net.SocketAddress) {
         if (len < Protocol.HEADER_SIZE + Pairing.NONCE_SIZE) return
         pairingAskedAt = SystemClock.elapsedRealtime()
         challengesSinceHello++
-        val code = Pairing.normalize(cfg.pairingCode)
-        if (code == null) {
+        hellosWithoutChallenge = 0; pcNoPairingAt = 0L
+        val key = pairKey
+        if (!secure || key == null) {
             if (!pairingStuck) Log.i(TAG, "PC asks for a pairing code; none is set")
             pairingStuck = true
             return
         }
-        val key = pairKey ?: Pairing.deriveKey(code).also { pairKey = it }
-        val nonce = rb.copyOfRange(Protocol.HEADER_SIZE, Protocol.HEADER_SIZE + Pairing.NONCE_SIZE)
-        val proof = Pairing.proof(key, nonce)
+        val addr = (from as? InetSocketAddress)?.address ?: return
+        val nc = rb.copyOfRange(Protocol.HEADER_SIZE, Protocol.HEADER_SIZE + Pairing.NONCE_SIZE)
+        val np = ByteArray(Pairing.NONCE_SIZE).also { java.security.SecureRandom().nextBytes(it) }
+        pendingNc = nc; pendingNp = np; pendingFrom = addr
+        val proof = Pairing.proof(key, nc, np)
         val out = ByteArray(Protocol.HEADER_SIZE + proof.size)
         Protocol.writeHeader(out, Protocol.T_PAIR_PROOF, 0, nowUs(), 0, 0)
         proof.copyInto(out, Protocol.HEADER_SIZE)
         s.send(DatagramPacket(out, out.size, from))
-        // The PC answers a correct proof with HELLO; more challenges mean the code is wrong.
+        // The PC answers a correct proof with PAIR_CONFIRM; more challenges mean the code is wrong.
         if (challengesSinceHello >= 3 && !pairingStuck) { pairingStuck = true; Log.i(TAG, "pairing code not accepted by the PC") }
+    }
+
+    /** The PC proves it knows the code; only then does the phone stream to it (protocol v2). */
+    private fun onPairConfirm(rb: ByteArray, len: Int, from: InetAddress) {
+        val key = pairKey ?: return
+        val nc = pendingNc ?: return
+        val np = pendingNp ?: return
+        if (from != pendingFrom) return
+        if (!Pairing.verifyConfirm(key, nc, np, rb, Protocol.HEADER_SIZE, len - Protocol.HEADER_SIZE)) {
+            Log.w(TAG, "PAIR_CONFIRM from $from did not prove the pairing code; ignored")
+            return
+        }
+        pendingNc = null; pendingNp = null; pendingFrom = null
+        session = PcSession(from, Pairing.sessionKeys(key, nc, np))
+        lastHeard = SystemClock.elapsedRealtime()
+        challengesSinceHello = 0; pairingStuck = false; hellosWithoutChallenge = 0; pcNoPairingAt = 0L
+        target = InetSocketAddress(manualAddr ?: from, cfg.port)
+        Log.i(TAG, "paired with the PC at $from")
     }
 
     private fun nowUs() = SystemClock.elapsedRealtimeNanos() / 1000
@@ -508,16 +630,18 @@ class Streamer(context: Context, private val cfg: Config) {
 }
 
 /**
- * Which control packets the phone accepts (0.6.1, audit L12). With a manual PC address only that address is
- * accepted. In auto mode the socket is bound to the USB tethering interface: HELLO from the link announces the PC,
- * and PING / pairing challenges are taken only from the PC the phone is streaming to (or any, before that).
+ * Which control packets the phone accepts, by source address (0.6.1 audit L12; protocol v2 audit follow-up). Packet
+ * authentication (pairing code) is checked separately. With a manual PC address only that address is accepted. In auto
+ * mode only a host on the USB tethering subnet is heard, never the phone's own tether address (another app on the
+ * phone) and never a host on Wi-Fi; and once the phone streams to a PC, only that PC: a HELLO from anyone else no longer
+ * moves the stream. A new PC is accepted after the current one has been silent for 3 s.
  */
 object ControlFilter {
-    fun accept(type: Byte, from: InetAddress?, manualHost: InetAddress?, target: InetAddress?): Boolean = when {
+    fun accept(type: Byte, from: InetAddress?, manualHost: InetAddress?, target: InetAddress?, link: TetherNet.Iface?): Boolean = when {
         from == null -> false
         manualHost != null -> from == manualHost
-        type == Protocol.T_HELLO -> true
+        link == null || !link.contains(from) || from == link.local -> false
         target != null -> from == target
         else -> true
-}
+    }
 }

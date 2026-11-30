@@ -116,6 +116,7 @@ public sealed class Receiver : IDisposable
     private StudioProcessor? _studioMissRef;
     private double _underrunPerMin = double.NaN, _overflowPerMin = double.NaN;
     private readonly byte[] _pingPkt = new byte[Protocol.HeaderSize + LinkControl.Size + SettingsSync.Size + GainExt.Size];
+    private readonly byte[] _pingAuthPkt = new byte[Protocol.HeaderSize + LinkControl.Size + SettingsSync.Size + GainExt.Size + PacketAuth.TagSize];
     // 0.6.0 Studio noise reduction (PC side) and the distance hint.
     private volatile StudioProcessor? _studio;
     private StudioPreset _studioPreset = StudioPreset.Off;
@@ -127,9 +128,16 @@ public sealed class Receiver : IDisposable
     // by the RX thread.
     private volatile SourcePolicy _policy = SourcePolicy.LoopbackOnly;
     private SourcePolicy? _policySeen;
-    private readonly Dictionary<IPAddress, (byte[] Nonce, long Issued, long LastSent)> _challenges = new();
-    private readonly HashSet<IPAddress> _paired = new();
+    // Protocol v2: challenges and the paired session belong to one sender endpoint (address AND port), never to an IP
+    // address alone, so another program on the phone's address cannot ride on the phone's pairing or peer lock.
+    private readonly Dictionary<IPEndPoint, (byte[] Nonce, long Issued, long LastSent)> _challenges = new();
+    private volatile PeerSession? _session;
+    // Wrong-code rate limit: per source address (a sibling port cannot reset it) and for all sources together.
     private readonly Dictionary<IPAddress, (int Failures, long Until)> _pairFailures = new();
+    private int _globalPairFailures;
+    private long _globalPairWindowStart;
+    private volatile IPAddress? _legacyPeer;
+    private long _legacyPeerTicks;
     private readonly LogLimiter _logLimit = new(TimeSpan.FromSeconds(10));
     private readonly object _jbSwap = new();
     private volatile IPEndPoint? _pendingPairing;
@@ -137,6 +145,21 @@ public sealed class Receiver : IDisposable
     private long _lastUntrustedTicks;
     private long _pendingPairingTicks;
     private const int MaxPairFailures = 5;
+    private const int MaxGlobalPairFailures = 20;
+    /// <summary>Authenticated AUDIO more than this many packets behind the newest one is a replay and is dropped.</summary>
+    private const int ReplayWindow = 512;
+
+    /// <summary>Keys and replay state of the paired phone (protocol v2). Read by the ping thread, written by the RX thread.</summary>
+    private sealed class PeerSession
+    {
+        public PeerSession(IPEndPoint endpoint, SessionKeys keys) { Endpoint = endpoint; Keys = keys; LastAuthTicks = Stopwatch.GetTimestamp(); }
+        public IPEndPoint Endpoint { get; }
+        public SessionKeys Keys { get; }
+        public long LastAuthTicks;
+        public uint MaxSeq;
+        public bool HaveSeq;
+        public uint MaxPongSeq;
+    }
 
     public int Port { get; private set; }
     public int FramesPerPacket { get; private set; }
@@ -158,6 +181,16 @@ public sealed class Receiver : IDisposable
     /// <summary>Phone that sent audio but has not answered the pairing challenge (seen within the last 3 s), else null.</summary>
     public IPEndPoint? PendingPairing =>
         _pendingPairing is { } p && Seconds(Stopwatch.GetTimestamp() - Interlocked.Read(ref _pendingPairingTicks)) < 3 ? p : null;
+
+    /// <summary>
+    /// Trusted source that sent protocol-version-1 packets (CordMic 1.1.1 or older on the phone) within the last 5 s, else
+    /// null. Those packets are ignored; the app tells the user to update the phone app.
+    /// </summary>
+    public IPAddress? RecentLegacyPeer =>
+        _legacyPeer is { } a && Seconds(Stopwatch.GetTimestamp() - Interlocked.Read(ref _legacyPeerTicks)) < 5 ? a : null;
+
+    /// <summary>True while the connected phone is in an authenticated (paired) session.</summary>
+    public bool PeerAuthenticated => _session is { } ss && Peer is { } pe && ss.Endpoint.Equals(pe);
 
     /// <summary>Source outside the tether subnet that sent CordMic packets within the last 5 s (shown in the UI), else null.</summary>
     public IPAddress? RecentUntrustedSource =>
@@ -511,6 +544,10 @@ public sealed class Receiver : IDisposable
             try { s.IOControl(unchecked((int)0x9800000C), new byte[4], null); } catch (Exception) { }
         }
         s.EnableBroadcast = true;
+        // Protocol v2 (audit follow-up): report the arrival interface of every datagram, so the source policy can
+        // require that tether-subnet packets really came in on the tether adapter.
+        try { s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true); }
+        catch (SocketException e) { Log?.Invoke($"arrival-interface reporting unavailable: {e.Message}"); }
         try { s.Bind(new IPEndPoint(_bind, Port)); } catch { s.Dispose(); throw; }
         s.ReceiveTimeout = 200;
         Port = ((IPEndPoint)s.LocalEndPoint!).Port;
@@ -587,8 +624,8 @@ public sealed class Receiver : IDisposable
     {
         if (Peer is not { } old) return;
         Log?.Invoke($"phone {old} {why}");
-        // A new session from this address has to pair again when pairing is on.
-        _paired.Remove(old.Address);
+        // A new session has to pair again when pairing is on.
+        if (_session is { } ss && ss.Endpoint.Equals(old)) _session = null;
         Peer = null;
         PeerSinceTicks = 0;
         ClearPhoneSeedFlag();
@@ -614,9 +651,12 @@ public sealed class Receiver : IDisposable
         while (!_stop)
         {
             int n;
+            int ifIndex;
             try
             {
-                n = sock.ReceiveFrom(buf, ref from);
+                var flags = SocketFlags.None;
+                n = sock.ReceiveMessageFrom(buf, 0, buf.Length, ref flags, ref from, out var pi);
+                ifIndex = pi.Address is null ? -1 : pi.Interface;
             }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut)
             {
@@ -626,7 +666,7 @@ public sealed class Receiver : IDisposable
             catch (ObjectDisposedException) { break; }
             ulong arrival = NowUs();
             var addr = (IPEndPoint)from;
-            try { HandlePacket(buf, n, addr, arrival); }
+            try { HandlePacket(buf, n, addr, ifIndex, arrival); }
             catch (Exception e)
             {
                 // 0.6.1 (audit N5): one bad packet must never end the receive thread (and with it the process).
@@ -637,53 +677,99 @@ public sealed class Receiver : IDisposable
     }
 
     /// <summary>
-    /// Trust boundary (0.6.1, audit H1 and L5). In order: the source must be on the USB tethering subnet (or loopback);
-    /// while a phone is connected, packets from any other address are ignored until it times out or says BYE; AUDIO
-    /// must be well-formed before it can connect a peer or resize the jitter buffer; and with a pairing code set, a new
-    /// phone must answer a challenge first.
+    /// Trust boundary (0.6.1, audit H1 and L5; protocol v2). In order: the packet must be protocol version 2 (version 1 is
+    /// reported, not parsed); the source must be on the USB tethering subnet AND have arrived on the tether interface (or
+    /// be loopback); with a pairing code set, every packet of a paired session must carry a valid tag and anything else
+    /// can only trigger a challenge; while a phone is connected, packets from any other endpoint (address and port) are
+    /// ignored until it times out or says BYE; AUDIO must be well-formed before it can connect a peer or resize the
+    /// jitter buffer.
     /// </summary>
-    private void HandlePacket(byte[] buf, int n, IPEndPoint addr, ulong arrival)
+    private void HandlePacket(byte[] buf, int n, IPEndPoint addr, int ifIndex, ulong arrival)
     {
-        if (!Protocol.TryDecode(buf.AsSpan(0, n), out var h, out _)) return;
+        if (n < Protocol.HeaderSize || buf[0] != (byte)'U' || buf[1] != (byte)'M') return;
         var policy = _policy;
         if (!ReferenceEquals(policy, _policySeen))
         {
             _policySeen = policy;
-            _paired.Clear(); _challenges.Clear(); _pairFailures.Clear();
+            _session = null; _challenges.Clear(); _pairFailures.Clear(); _globalPairFailures = 0;
             Log?.Invoke("accepting: " + policy);
         }
-        if (!policy.IsTrustedNetwork(addr.Address))
+        if (!policy.IsTrustedNetwork(addr.Address, ifIndex))
         {
             _lastUntrusted = addr.Address;
             Interlocked.Exchange(ref _lastUntrustedTicks, Stopwatch.GetTimestamp());
             LogLimited("untrusted:" + addr.Address, $"ignored packets from {addr.Address}: not on the USB tethering adapter");
             return;
         }
+        if (buf[2] != Protocol.Version)
+        {
+            if (buf[2] == Protocol.LegacyVersion)
+            {
+                _legacyPeer = addr.Address;
+                Interlocked.Exchange(ref _legacyPeerTicks, Stopwatch.GetTimestamp());
+                LogLimited("legacy:" + addr.Address, $"ignored packets from {addr}: protocol version 1 (CordMic 1.1.1 or older). Update CordMic on the phone.");
+            }
+            return;
+        }
         var peer = Peer;
-        bool fromPeer = peer is not null && peer.Address.Equals(addr.Address);
+        bool fromPeer = peer is not null && peer.Equals(addr);
         bool locked = peer is not null && !fromPeer;
+        byte type = buf[3];
+        long now = Stopwatch.GetTimestamp();
+        PeerSession? sess = null;
+        if (policy.PairingRequired && type != Protocol.TPairProof)
+        {
+            var cur = _session;
+            if (cur is not null && cur.Endpoint.Equals(addr) && PacketAuth.Verify(cur.Keys.PhoneToPc, buf.AsSpan(0, n)))
+            {
+                sess = cur;
+                n -= PacketAuth.TagSize;
+                cur.LastAuthTicks = now;
+            }
+            else
+            {
+                if (locked) { LogLimited("locked:" + addr, $"ignored {addr}: connected to {peer} until it disconnects"); return; }
+                // A paired phone that is still sending valid packets is not interrupted by stray or forged ones; once
+                // it has been silent for 1 s (e.g. the phone app restarted), it is asked to pair again.
+                if (cur is not null && cur.Endpoint.Equals(addr) && Seconds(now - cur.LastAuthTicks) < 1.0)
+                {
+                    LogLimited("badtag:" + addr, $"ignored a packet from {addr} without a valid session tag");
+                    return;
+                }
+                if (type is Protocol.TAudio or Protocol.TDiscover) Challenge(addr, policy);
+                return;
+            }
+        }
+        if (!Protocol.TryDecode(buf.AsSpan(0, n), out var h, out _)) return;
         switch (h.Type)
         {
             case Protocol.TAudio:
-                if (locked) { LogLimited("locked:" + addr.Address, $"ignored {addr}: connected to {peer} until it disconnects"); return; }
+                if (locked) { LogLimited("locked:" + addr, $"ignored {addr}: connected to {peer} until it disconnects"); return; }
                 if (!Protocol.IsAcceptableAudio(h, _sampleRate, _channels, out var why))
                 {
                     LogLimited("badaudio:" + addr.Address, $"ignored audio from {addr}: {why}");
                     return;
                 }
-                if (!IsAdmitted(addr, policy, fromPeer)) { Challenge(addr, policy); return; }
+                if (sess is not null)
+                {
+                    if (sess.HaveSeq && Protocol.SeqDiff(h.Seq, sess.MaxSeq) < -ReplayWindow)
+                    {
+                        LogLimited("replay:" + addr, $"ignored a replayed audio packet from {addr}");
+                        return;
+                    }
+                    if (!sess.HaveSeq || Protocol.SeqDiff(h.Seq, sess.MaxSeq) > 0) { sess.MaxSeq = h.Seq; sess.HaveSeq = true; }
+                }
                 SetPeer(new IPEndPoint(addr.Address, addr.Port));
                 OnAudio(h, buf.AsSpan(Protocol.HeaderSize, h.PayloadLength), arrival);
                 break;
             case Protocol.TDiscover:
-                if (locked) { LogLimited("locked:" + addr.Address, $"ignored discover from {addr}: connected to {peer}"); return; }
-                if (!IsAdmitted(addr, policy, fromPeer)) { Challenge(addr, policy); return; }
+                if (locked) { LogLimited("locked:" + addr, $"ignored discover from {addr}: connected to {peer}"); return; }
                 LogLimited("discover:" + addr.Address, $"discover from {addr}");
-                Send(Protocol.Encode(Protocol.THello, h.Seq, NowUs()), addr);
+                SendTo(Protocol.Encode(Protocol.THello, h.Seq, NowUs()), addr, sess);
                 SetPeer(new IPEndPoint(addr.Address, addr.Port));
                 break;
             case Protocol.TPairProof:
-                if (locked) return;
+                if (locked || !policy.PairingRequired) return;
                 OnPairProof(addr, policy, buf.AsSpan(Protocol.HeaderSize, Math.Max(0, n - Protocol.HeaderSize)), h.Seq);
                 break;
             case Protocol.TPong:
@@ -692,8 +778,8 @@ public sealed class Receiver : IDisposable
                 OnPong(h, buf.AsSpan(Protocol.HeaderSize, Math.Max(0, n - Protocol.HeaderSize)), arrival);
                 break;
             case Protocol.TPing:
-                if (locked || !IsAdmitted(addr, policy, fromPeer)) return;
-                Send(Protocol.Encode(Protocol.TPong, h.Seq, h.TsUs), addr);
+                if (locked) return;
+                SendTo(Protocol.Encode(Protocol.TPong, h.Seq, h.TsUs), addr, sess);
                 break;
             case Protocol.TBye:
                 if (fromPeer) ClearPeer("said bye");
@@ -701,10 +787,15 @@ public sealed class Receiver : IDisposable
         }
     }
 
-    private bool IsAdmitted(IPEndPoint addr, SourcePolicy policy, bool fromPeer)
+    /// <summary>Sends a control packet; inside a paired session it carries the PC → phone tag.</summary>
+    private void SendTo(byte[] packet, IPEndPoint to, PeerSession? sess) =>
+        Send(sess is null ? packet : PacketAuth.Signed(sess.Keys.PcToPhone, packet), to);
+
+    private bool PairingPaused(IPAddress address, long now)
     {
-        if (!policy.PairingRequired) return true;
-        return _paired.Contains(addr.Address);
+        if (_pairFailures.TryGetValue(address, out var f) && f.Failures >= MaxPairFailures && now < f.Until) return true;
+        if (Seconds(now - _globalPairWindowStart) >= 60) { _globalPairWindowStart = now; _globalPairFailures = 0; }
+        return _globalPairFailures >= MaxGlobalPairFailures;
     }
 
     private void Challenge(IPEndPoint addr, SourcePolicy policy)
@@ -712,8 +803,8 @@ public sealed class Receiver : IDisposable
         long now = Stopwatch.GetTimestamp();
         _pendingPairing = new IPEndPoint(addr.Address, addr.Port);
         Interlocked.Exchange(ref _pendingPairingTicks, now);
-        if (_pairFailures.TryGetValue(addr.Address, out var f) && f.Failures >= MaxPairFailures && now < f.Until) return;
-        if (_challenges.TryGetValue(addr.Address, out var c))
+        if (PairingPaused(addr.Address, now)) return;
+        if (_challenges.TryGetValue(addr, out var c))
         {
             if (Seconds(now - c.LastSent) < 1.0) return;
             // A nonce lives 5 s, so a proof in flight still matches; then a fresh one is issued.
@@ -726,31 +817,36 @@ public sealed class Receiver : IDisposable
             c = (Pairing.NewNonce(), now, now);
             LogLimited("pair:" + addr.Address, $"pairing code required: challenge sent to {addr}");
         }
-        _challenges[addr.Address] = c;
+        _challenges[new IPEndPoint(addr.Address, addr.Port)] = c;
         Send(Protocol.Encode(Protocol.TPairChallenge, 0, NowUs(), c.Nonce), addr);
     }
 
     private void OnPairProof(IPEndPoint addr, SourcePolicy policy, ReadOnlySpan<byte> payload, uint seq)
     {
         if (policy.PairingKey is not { } key) return;
-        if (!_challenges.TryGetValue(addr.Address, out var c)) return;
+        if (!_challenges.TryGetValue(addr, out var c)) return;
         long now = Stopwatch.GetTimestamp();
-        if (_pairFailures.TryGetValue(addr.Address, out var f) && f.Failures >= MaxPairFailures && now < f.Until) return;
+        if (PairingPaused(addr.Address, now)) return;
         // Single use: the nonce is consumed whether or not the proof is right.
-        _challenges.Remove(addr.Address);
-        if (!Pairing.Verify(key, c.Nonce, payload))
+        _challenges.Remove(addr);
+        if (!Pairing.VerifyProof(key, c.Nonce, payload, out var np))
         {
+            _pairFailures.TryGetValue(addr.Address, out var f);
             int fails = (f.Until > now ? f.Failures : 0) + 1;
             _pairFailures[addr.Address] = (fails, now + 60 * Stopwatch.Frequency);
+            _globalPairFailures++;
             LogLimited("pairfail:" + addr.Address, $"wrong pairing code from {addr} ({fails} of {MaxPairFailures} before a 60 s pause)");
             return;
         }
         _pairFailures.Remove(addr.Address);
-        _paired.Add(addr.Address);
+        var ep = new IPEndPoint(addr.Address, addr.Port);
+        _session = new PeerSession(ep, Pairing.DeriveSession(key, c.Nonce, np));
         _pendingPairing = null;
         Log?.Invoke($"phone {addr} paired");
-        Send(Protocol.Encode(Protocol.THello, seq, NowUs()), addr);
-        SetPeer(new IPEndPoint(addr.Address, addr.Port));
+        var confirm = new byte[Pairing.ConfirmSize];
+        Pairing.WriteConfirm(key, c.Nonce, np, confirm);
+        Send(Protocol.Encode(Protocol.TPairConfirm, seq, NowUs(), confirm), addr);
+        SetPeer(ep);
     }
 
     private void OnPong(in PacketHeader h, ReadOnlySpan<byte> payload, ulong arrival)
@@ -843,8 +939,25 @@ public sealed class Receiver : IDisposable
                     {
                         int n = ps.ReceiveFrom(buf, ref from);
                         ulong arrival = NowUs();
+                        // Only the connected phone's endpoint may report status; inside a paired session the PONG
+                        // must carry a valid tag and a sequence number newer than the last accepted one.
+                        if (Peer is not { } pe || !pe.Equals(from)) continue;
+                        var ss = _session;
+                        if (ss is not null && ss.Endpoint.Equals(pe))
+                        {
+                            if (!PacketAuth.Verify(ss.Keys.PhoneToPc, buf.AsSpan(0, n))) continue;
+                            n -= PacketAuth.TagSize;
+                        }
+                        else if (_policy.PairingRequired) continue;
                         if (Protocol.TryDecode(buf.AsSpan(0, n), out var h, out _) && h.Type == Protocol.TPong)
+                        {
+                            if (ss is not null)
+                            {
+                                if (ss.MaxPongSeq != 0 && Protocol.SeqDiff(h.Seq, ss.MaxPongSeq) <= 0) continue;
+                                ss.MaxPongSeq = h.Seq;
+                            }
                             OnPong(h, buf.AsSpan(Protocol.HeaderSize, Math.Max(0, n - Protocol.HeaderSize)), arrival);
+                        }
                     }
                     catch (SocketException) { }
                     catch (ObjectDisposedException) { return; }
@@ -868,11 +981,19 @@ public sealed class Receiver : IDisposable
                 SettingsSync.Write(payload.Slice(LinkControl.Size), flags2, Sync.Revs);
                 GainExt.Write(payload.Slice(LinkControl.Size + SettingsSync.Size), MicGainDb);
                 Protocol.WriteHeader(_pingPkt, Protocol.TPing, _pingSeq, NowUs());
+                byte[] pkt = _pingPkt;
+                if (_session is { } ps2 && ps2.Endpoint.Equals(peer))
+                {
+                    _pingPkt.CopyTo(_pingAuthPkt, 0);
+                    PacketAuth.Sign(ps2.Keys.PcToPhone, _pingAuthPkt, _pingPkt.Length);
+                    pkt = _pingAuthPkt;
+                }
+                else if (_policy.PairingRequired) continue; // not paired yet: nothing to say to this endpoint
                 if (_pingSock is { } p2)
                 {
                     try
                     {
-                        p2.SendTo(_pingPkt, peer);
+                        p2.SendTo(pkt, peer);
                         if (_pingBackoff.OnSuccess()) Log?.Invoke("ping send recovered");
                     }
                     catch (SocketException e) when (PingBackoff.IsNoBuffer(e.ErrorCode) || PingBackoff.IsNoBuffer((int)e.SocketErrorCode))
@@ -887,7 +1008,7 @@ public sealed class Receiver : IDisposable
                         if (!_pingDropLogged) { Log?.Invoke($"ping send failed: {e.Message}"); _pingDropLogged = true; }
                     }
                 }
-                else Send(_pingPkt, peer);
+                else Send(pkt, peer);
             }
             else if (Environment.TickCount64 - lastProbeMs >= probeEveryMs)
             {

@@ -16,7 +16,7 @@ class ProtocolTest(unittest.TestCase):
     def test_header_layout_matches_android(self):
         # Must match android/.../Protocol.kt (little endian, 20 bytes)
         data = P.encode(P.T_PING, 0x01020304, 0x1122334455667788, b"", 0, 0)
-        self.assertEqual(data.hex(), "554d" "01" "04" "04030201" "8877665544332211" "0000" "0000")
+        self.assertEqual(data.hex(), "554d" "02" "04" "04030201" "8877665544332211" "0000" "0000")
 
     def test_bad_packets(self):
         with self.assertRaises(P.ProtocolError):

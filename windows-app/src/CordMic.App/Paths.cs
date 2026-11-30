@@ -10,7 +10,20 @@ internal static class Paths
     public static string Log => Path.Combine(LogDir, "cordmic.log");
     public static string ExePath => Environment.ProcessPath ?? Application.ExecutablePath;
     public static string ExeDir => Path.GetDirectoryName(ExePath)!;
-    public static string MetricScript => Path.Combine(ExeDir, "tools", "set-tether-metric.ps1");
+    /// <summary>
+    /// The tether-metric script to run elevated: the installer's copy in %ProgramData%\CordMic\bin (writable by
+    /// administrators only, the same file the SYSTEM task runs), else the one next to a portable copy; null if neither.
+    /// </summary>
+    public static string? MetricScript
+    {
+        get
+        {
+            var locked = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CordMic", "bin", "set-tether-metric.ps1");
+            if (File.Exists(locked)) return locked;
+            var portable = Path.Combine(ExeDir, "tools", "set-tether-metric.ps1");
+            return File.Exists(portable) ? portable : null;
+        }
+    }
     /// <summary>Parent of the per-run private download directories (0.6.1, audit M1).</summary>
     public static string Staging => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CordMic", "staging");
 

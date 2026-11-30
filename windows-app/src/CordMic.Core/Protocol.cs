@@ -5,17 +5,27 @@ namespace CordMic.Core;
 /// <summary>
 /// CordMic wire protocol. Byte-for-byte identical to windows-receiver/cordmic_receiver/protocol.py
 /// and android/.../Protocol.kt. 20-byte little-endian header:
-/// 0 magic "UM" | 2 version(1) | 3 type | 4 seq u32 | 8 ts_us u64 | 16 frames u16 | 18 flags u16
+/// 0 magic "UM" | 2 version(2) | 3 type | 4 seq u32 | 8 ts_us u64 | 16 frames u16 | 18 flags u16
 /// flags: bits 0-3 codec (0 = PCM s16le), bits 4-7 channels-1, bits 8-11 rate code (0=48k,1=44.1k,2=16k)
 /// </summary>
 public static class Protocol
 {
     public const int HeaderSize = 20;
-    public const byte Version = 1;
+    /// <summary>
+    /// Protocol version 2 (Unreleased, after 1.1.1): pairing v2 with mutual proof and per-packet authentication (see
+    /// <see cref="Pairing"/>). Phone and PC must both run version 2; a version-1 packet is rejected and reported so the
+    /// user is told which side to update (<see cref="IsLegacyPacket"/>).
+    /// </summary>
+    public const byte Version = 2;
+    /// <summary>The version used by CordMic 1.1.1 and older.</summary>
+    public const byte LegacyVersion = 1;
     public const int DefaultPort = 50005;
     public const byte TAudio = 1, TDiscover = 2, THello = 3, TPing = 4, TPong = 5, TBye = 6;
-    /// <summary>0.6.1 pairing (see <see cref="Pairing"/>): PC → phone challenge, phone → PC proof. Older peers ignore both.</summary>
-    public const byte TPairChallenge = 7, TPairProof = 8;
+    /// <summary>
+    /// Pairing (see <see cref="Pairing"/>): PC → phone challenge, phone → PC proof, PC → phone confirm. The confirm proves
+    /// the PC knows the code too and starts the authenticated session.
+    /// </summary>
+    public const byte TPairChallenge = 7, TPairProof = 8, TPairConfirm = 9;
     public const int CodecPcm16 = 0;
     /// <summary>Largest AUDIO packet accepted: 40 ms at 48 kHz. Senders use 2.5–20 ms.</summary>
     public const int MaxFramesPerPacket = 1920;
@@ -81,7 +91,11 @@ public static class Protocol
         h = default; error = null;
         if (data.Length < HeaderSize) { error = "short packet"; return false; }
         if (data[0] != (byte)'U' || data[1] != (byte)'M') { error = "bad magic"; return false; }
-        if (data[2] != Version) { error = $"unsupported version {data[2]}"; return false; }
+        if (data[2] != Version)
+        {
+            error = data[2] == LegacyVersion ? "protocol version 1 (CordMic 1.1.1 or older)" : $"unsupported version {data[2]}";
+            return false;
+        }
         h = new PacketHeader(
             data[3],
             BinaryPrimitives.ReadUInt32LittleEndian(data[4..]),
@@ -95,6 +109,10 @@ public static class Protocol
         }
         return true;
     }
+
+    /// <summary>True for a well-formed header from a CordMic 1.1.1-or-older peer (protocol version 1).</summary>
+    public static bool IsLegacyPacket(ReadOnlySpan<byte> data) =>
+        data.Length >= HeaderSize && data[0] == (byte)'U' && data[1] == (byte)'M' && data[2] == LegacyVersion;
 
     /// <summary>Signed distance a - b on the 32-bit wrapping sequence space (same as Python seq_diff).</summary>
     public static long SeqDiff(uint a, uint b)
@@ -116,7 +134,7 @@ public readonly record struct PacketHeader(byte Type, uint Seq, ulong TsUs, usho
 
 /// <summary>
 /// Optional 4-byte payloads on PING (PC → phone) and PONG (phone → PC), added in 0.5.0.
-/// Version stays 1. A 0.4.2 peer ignores the payload; a missing or non-magic payload is "no status".
+/// The payloads did not change the protocol version. A 0.4.2 peer ignores the payload; a missing or non-magic payload is "no status".
 /// PING: magic, flags (bit0 NC, bit1 AGC), gain 0–24, change counter (0 = do not override the phone).
 /// PONG: magic, flags (bit0 NC, bit1 AGC, bit2 AAudio, bit3 exclusive, bit4 low-latency), gain 0–24, engine (1 AAudio, 2 AudioRecord).
 /// </summary>

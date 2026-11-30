@@ -49,6 +49,14 @@ class MicService : Service() {
             maybeAttachAccessory(intent)
             return START_STICKY
         }
+        if (intent?.action == ACTION_ACCESSORY && !accessoryUsable(intent)) {
+            // Only AccessoryActivity sends this, after its own checks; re-checked here so the microphone never starts
+            // for an accessory this app cannot open. The service must still enter the foreground once it was started.
+            createChannel()
+            try { startAsForeground() } catch (e: Exception) { android.util.Log.w("CordMic", "accessory start refused: $e") }
+            shutdown("accessory not usable")
+            return START_NOT_STICKY
+        }
         createChannel()
         // Android 14 (API 34) requires the type; mic FGS must be started while the app is visible.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -61,8 +69,11 @@ class MicService : Service() {
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CordMic:stream").apply { setReferenceCounted(false) }
         renewWakeLock(force = true)
+        // A session started from the USB accessory uses the settings saved in the app (manual address and pairing
+        // code included), so it is never less protected than one started from the Start button.
+        val saved = if (intent?.action == ACTION_ACCESSORY) getSharedPreferences(PREFS, MODE_PRIVATE) else null
         val cfg = Streamer.Config(
-            manualHost = intent?.getStringExtra(EXTRA_HOST),
+            manualHost = intent?.getStringExtra(EXTRA_HOST) ?: saved?.getString("ip", null),
             port = intent?.getIntExtra(EXTRA_PORT, Protocol.DEFAULT_PORT) ?: Protocol.DEFAULT_PORT,
             preset = intent?.getIntExtra(EXTRA_PRESET, 6) ?: 6,
             useAAudio = intent?.getBooleanExtra(EXTRA_AAUDIO, true) ?: true,
@@ -80,7 +91,7 @@ class MicService : Service() {
             autoOptimize = intent?.getBooleanExtra(EXTRA_AUTO_OPTIMIZE, true) ?: true,
             userSetGain = intent?.getBooleanExtra(EXTRA_USER_SET_GAIN, false) ?: false,
             upgradeGainNudge = intent?.getBooleanExtra(EXTRA_UPGRADE_GAIN_NUDGE, false) ?: false,
-            pairingCode = Pairing.normalize(intent?.getStringExtra(EXTRA_PAIR_CODE)),
+            pairingCode = Pairing.normalize(intent?.getStringExtra(EXTRA_PAIR_CODE) ?: saved?.getString("pairCode", null)),
         )
         streamer = Streamer(applicationContext, cfg).also { current = it; it.start() }
         maybeAttachAccessory(intent)
@@ -151,6 +162,21 @@ class MicService : Service() {
     }
 
 
+    private fun startAsForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            startForeground(NOTIF_ID, buildNotification(Streamer.State.STARTING, null), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIF_ID, buildNotification(Streamer.State.STARTING, null))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun accessoryUsable(intent: Intent): Boolean {
+        val acc = intent.getParcelableExtra<android.hardware.usb.UsbAccessory>(android.hardware.usb.UsbManager.EXTRA_ACCESSORY) ?: return false
+        val usb = getSystemService(android.hardware.usb.UsbManager::class.java) ?: return false
+        return usb.accessoryList?.any { it == acc } == true && usb.hasPermission(acc)
+    }
+
     @Suppress("DEPRECATION")
     private fun maybeAttachAccessory(intent: Intent?) {
         val acc = intent?.getParcelableExtra<android.hardware.usb.UsbAccessory>(android.hardware.usb.UsbManager.EXTRA_ACCESSORY)
@@ -193,6 +219,8 @@ class MicService : Service() {
         const val EXTRA_USER_SET_GAIN = "userSetGain"
         const val EXTRA_UPGRADE_GAIN_NUDGE = "upgradeGainNudge"
         const val EXTRA_PAIR_CODE = "pairCode"
+        /** MainActivity's getPreferences() file. */
+        const val PREFS = "MainActivity"
         private const val CHANNEL = "cordmic"
         private const val NOTIF_ID = 1
         // Streamer holds only the application context, which cannot leak an Activity.

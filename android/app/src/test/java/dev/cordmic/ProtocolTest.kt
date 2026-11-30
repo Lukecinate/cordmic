@@ -8,7 +8,7 @@ class ProtocolTest {
     @Test fun headerLayoutMatchesPython() {
         val b = ByteArray(Protocol.HEADER_SIZE)
         Protocol.writeHeader(b, Protocol.T_PING, 0x01020304, 0x1122334455667788L, 0, 0)
-        assertEquals("554d010404030201887766554433221100000000", b.joinToString("") { "%02x".format(it) })
+        assertEquals("554d020404030201887766554433221100000000", b.joinToString("") { "%02x".format(it) })
     }
 
     @Test fun audioFlagsMono48k() = assertEquals(0, Protocol.flags(1, 0))

@@ -60,10 +60,13 @@ public sealed class AppSettings
     /// <summary>UI language: "auto" (follow Windows), "en" or "id".</summary>
     public string Language { get; set; } = L.Auto;
     /// <summary>
-    /// 0.6.1: optional 6-digit pairing code. Null or empty (the default) means a phone on the USB tethering link is
-    /// accepted without a code.
+    /// Optional pairing code: 10 Crockford Base32 characters since protocol version 2 (0.6.1–1.1.1 used 6 digits).
+    /// Null or empty (the default) means a phone on the USB tethering link is accepted without a code.
     /// </summary>
     public string? PairingCode { get; set; }
+    /// <summary>Set by <see cref="Load(string)"/> when a 6-digit code was replaced by a new 10-character one (not saved).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PairingCodeReplaced { get; set; }
     /// <summary>0.8.0: 16-byte salt (32 hex chars) used to hash a phone's install id. Generated on first use.</summary>
     public string? PhoneSeedSalt { get; set; }
     /// <summary>0.8.0: learned jitter target and drift, at most 32 phones, LRU. Keys never contain raw identifiers.</summary>
@@ -132,7 +135,10 @@ public sealed class AppSettings
             s.NormalizeAudio();
             s.NormalizePhoneSeeds();
             s.NormalizeUsb();
-            if (!string.IsNullOrEmpty(s.PairingCode) && !Pairing.IsValidCode(s.PairingCode)) s.PairingCode = null;
+            // Protocol v2: a 6-digit code from 0.6.1–1.1.1 is replaced by a new 10-character code, so pairing stays on
+            // (the phone needs the new code once). Anything else that is not a valid code switches pairing off.
+            if (Pairing.IsLegacyCode(s.PairingCode)) { s.PairingCode = Pairing.NewCode(); s.PairingCodeReplaced = true; }
+            else if (!string.IsNullOrEmpty(s.PairingCode) && !Pairing.IsValidCode(s.PairingCode)) s.PairingCode = null;
             return true;
         }
         catch (Exception e) { why = e.GetType().Name; s = null; return false; }

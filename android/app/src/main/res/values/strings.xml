@@ -93,8 +93,10 @@
     <string name="err_port">Enter a port from 1 to 65535.</string>
     <string name="label_pair_code">Pairing code (optional)</string>
     <string name="helper_pair_code">Only needed when the PC app has \"Require a pairing code on the phone\" turned on.</string>
-    <string name="err_pair_code">Enter the 6 digits shown in the PC app, or leave it empty.</string>
-    <string name="pairing_needed">The PC asks for a pairing code. Enter the 6 digits shown in the PC app, then tap Stop and Start.</string>
+    <string name="err_pair_code">Enter the 10-character code shown in the PC app (for example ABCDE-FGHJK), or leave it empty.</string>
+    <string name="pairing_needed">The PC asks for a pairing code. Enter the 10-character code shown in the PC app, then tap Stop and Start.</string>
+    <string name="pairing_pc_off">A pairing code is set on this phone, but the PC app does not ask for one, so nothing is sent. Turn on the pairing code in the PC app, or clear the code here.</string>
+    <string name="pc_outdated">The PC runs an older CordMic that this app can no longer talk to. Install the same CordMic version on the PC and the phone.</string>
     <string name="err_ip">Enter an IPv4 address such as 192.168.42.10, or leave it empty.</string>
     <string name="expand_cd">Show %1$s</string>
     <string name="collapse_cd">Hide %1$s</string>

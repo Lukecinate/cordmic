@@ -4,7 +4,7 @@ Every UDP datagram starts with a 20-byte little-endian header:
 
     offset size field
     0      2    magic      b"UM"
-    2      1    version    1
+    2      1    version    2 (protocol v2; CordMic 1.1.1 and older used 1)
     3      1    type       1=AUDIO 2=DISCOVER 3=HELLO 4=PING 5=PONG 6=BYE
     4      4    seq        uint32, wraps
     8      8    ts_us      uint64 microseconds (sender monotonic clock)
@@ -14,6 +14,9 @@ Every UDP datagram starts with a 20-byte little-endian header:
 
 AUDIO payload: raw PCM s16le, `frames * channels` samples.
 PING/PONG: PONG echoes seq and ts_us of the PING unchanged (RTT measurement).
+
+This reference receiver does not implement pairing (PAIR_CHALLENGE / PROOF / CONFIRM and the per-packet session tag);
+see docs/SECURITY.md for the protocol v2 pairing design used by the Windows and Android apps.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import struct
 from dataclasses import dataclass
 
 MAGIC = b"UM"
-VERSION = 1
+VERSION = 2
 HEADER = struct.Struct("<2sBBIQHH")
 HEADER_SIZE = HEADER.size  # 20
 

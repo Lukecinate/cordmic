@@ -107,27 +107,46 @@ public class Fixes061Tests
     [Fact]
     public void Pairing_ProofRoundTrip_And_SharedTestVector()
     {
-        // Same vector in android/app/src/test/.../PairingTest.kt.
-        var key = Pairing.DeriveKey("123456");
-        Assert.Equal("a3d6f690e4fb5fedc18714c2116777fe4370cabf2740e6e519a32303a8b0945d", Convert.ToHexString(key).ToLowerInvariant());
-        var nonce = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
+        // Protocol v2 vectors, computed independently (Python hashlib/hmac); the same vectors are in
+        // android/app/src/test/.../PairingV2Test.kt.
+        var key = Pairing.DeriveKey("K7Q2M9XPRT");
+        Assert.Equal("f8701eac03b1c670bd4c033b4ca57834f3c5f14f60765d7163aac129ffd4f12e", Convert.ToHexString(key).ToLowerInvariant());
+        var nc = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
+        var np = Enumerable.Range(16, 16).Select(i => (byte)i).ToArray();
         var proof = new byte[Pairing.ProofSize];
-        Pairing.WriteProof(key, nonce, proof);
-        Assert.Equal("dd42ece9fdf11f5558e3580e75a5fc0e", Convert.ToHexString(proof, 16, 16).ToLowerInvariant());
-        Assert.True(Pairing.Verify(key, nonce, proof));
-        Assert.False(Pairing.Verify(Pairing.DeriveKey("123457"), nonce, proof));
-        var other = (byte[])nonce.Clone(); other[0] ^= 1;
-        Assert.False(Pairing.Verify(key, other, proof));
-        Assert.False(Pairing.Verify(key, nonce, proof.AsSpan(0, 20)));
+        Pairing.WriteProof(key, nc, np, proof);
+        Assert.Equal("01135e5a5c54370157360afb51fd48bd", Convert.ToHexString(proof, 32, 16).ToLowerInvariant());
+        Assert.True(Pairing.VerifyProof(key, nc, proof, out var gotNp));
+        Assert.Equal(np, gotNp);
+        Assert.False(Pairing.VerifyProof(Pairing.DeriveKey("K7Q2M9XPRV"), nc, proof, out _));
+        var other = (byte[])nc.Clone(); other[0] ^= 1;
+        Assert.False(Pairing.VerifyProof(key, other, proof, out _));
+        Assert.False(Pairing.VerifyProof(key, nc, proof.AsSpan(0, 40), out _));
+        var confirm = new byte[Pairing.ConfirmSize];
+        Pairing.WriteConfirm(key, nc, np, confirm);
+        Assert.Equal("26814d70094f086b33e9ad3cfdd41c4a", Convert.ToHexString(confirm, 16, 16).ToLowerInvariant());
+        Assert.True(Pairing.VerifyConfirm(key, nc, np, confirm));
+        var keys = Pairing.DeriveSession(key, nc, np);
+        Assert.Equal("5155f6050001a259838044abf782adae7b33384c2b9df39e16afff5480192d82", Convert.ToHexString(keys.PhoneToPc).ToLowerInvariant());
+        Assert.Equal("ff0b04294d75f9588e0846742f1f972f7d648effae9cf7bd7aedd435c54c814f", Convert.ToHexString(keys.PcToPhone).ToLowerInvariant());
+        var pkt = Convert.FromHexString("554d02010700000015cd5b0700000000040000000102030405060708");
+        var signed = PacketAuth.Signed(keys.PhoneToPc, pkt);
+        Assert.Equal("812ae05353b660947ea71dcf83175b8a", Convert.ToHexString(signed, pkt.Length, 16).ToLowerInvariant());
+        Assert.True(PacketAuth.Verify(keys.PhoneToPc, signed));
+        Assert.False(PacketAuth.Verify(keys.PcToPhone, signed)); // direction keys differ: no reflection
         Assert.True(Pairing.IsValidCode(Pairing.NewCode()));
-        Assert.False(Pairing.IsValidCode("12345a"));
-        Assert.False(Pairing.IsValidCode("1234567"));
+        Assert.False(Pairing.IsValidCode("123456"));
+        Assert.False(Pairing.IsValidCode("K7Q2M9XPRU")); // U is not in the alphabet
+        Assert.Equal("K7Q2M9XPRT", Pairing.Normalize(" k7q2m-9xprt "));
+        Assert.Equal("01ABCDEFGH", Pairing.Normalize("oiabc-defgh"));
+        Assert.Equal("01ABC-DEFGH", Pairing.Format("01ABCDEFGH"));
+        Assert.True(Pairing.IsLegacyCode("123456"));
     }
 
     [Fact]
     public void Receiver_WithPairingCode_RequiresAFreshProof()
     {
-        var key = Pairing.DeriveKey("424242");
+        var key = Pairing.DeriveKey("424242ABCD");
         using var rx = new Receiver(0, "0.0.0.0", 10, pingInterval: 0.1, peerTimeout: 5) { Policy = Tether(key) };
         rx.Start();
         var to = new IPEndPoint(IPAddress.Loopback, rx.Port);
@@ -146,37 +165,43 @@ public class Fixes061Tests
             }
         }
 
-        var nonce = NextChallenge();
+        var nc = NextChallenge();
+        var np = Pairing.NewNonce();
         Assert.Null(rx.Peer);
         Assert.NotNull(rx.PendingPairing);
         Assert.Equal(0, rx.Snapshot().Received);
 
         // Wrong code: rejected.
         var bad = new byte[Pairing.ProofSize];
-        Pairing.WriteProof(Pairing.DeriveKey("000000"), nonce, bad);
+        Pairing.WriteProof(Pairing.DeriveKey("0000000000"), nc, np, bad);
         phone.SendTo(Protocol.Encode(Protocol.TPairProof, 1, 0, bad), to);
         Thread.Sleep(150);
         Assert.Null(rx.Peer);
 
-        // Right code on a fresh challenge: HELLO back and connected.
+        // Right code on a fresh challenge: the PC proves the code back (PAIR_CONFIRM) and the phone is connected.
         Thread.Sleep(1100); // challenges are re-sent at most once per second
-        nonce = NextChallenge();
+        nc = NextChallenge();
         var good = new byte[Pairing.ProofSize];
-        Pairing.WriteProof(key, nonce, good);
+        Pairing.WriteProof(key, nc, np, good);
         phone.SendTo(Protocol.Encode(Protocol.TPairProof, 2, 0, good), to);
-        bool hello = false;
-        for (int i = 0; i < 5 && !hello; i++)
+        bool confirmed = false;
+        for (int i = 0; i < 5 && !confirmed; i++)
         {
             int n = phone.ReceiveFrom(buf, ref from);
-            hello = Protocol.TryDecode(buf.AsSpan(0, n), out var h, out _) && h.Type == Protocol.THello;
+            confirmed = Protocol.TryDecode(buf.AsSpan(0, n), out var h, out _) && h.Type == Protocol.TPairConfirm
+                        && Pairing.VerifyConfirm(key, nc, np, buf.AsSpan(Protocol.HeaderSize, n - Protocol.HeaderSize));
         }
-        Assert.True(hello);
+        Assert.True(confirmed);
         Assert.True(WaitFor(() => rx.Peer is not null));
-        phone.SendTo(Audio(2), to);
+        var keys = Pairing.DeriveSession(key, nc, np);
+        phone.SendTo(Audio(2), to); // untagged audio inside the session is dropped
+        Thread.Sleep(100);
+        Assert.Equal(0, rx.Snapshot().Received);
+        phone.SendTo(PacketAuth.Signed(keys.PhoneToPc, Audio(3)), to);
         Assert.True(WaitFor(() => rx.Snapshot().Received >= 1));
 
         // Replaying the same proof after the session ends does not pair again (nonce is single-use).
-        phone.SendTo(Protocol.Encode(Protocol.TBye, 3, 0), to);
+        phone.SendTo(PacketAuth.Signed(keys.PhoneToPc, Protocol.Encode(Protocol.TBye, 3, 0)), to);
         Assert.True(WaitFor(() => rx.Peer is null));
         phone.SendTo(Protocol.Encode(Protocol.TPairProof, 4, 0, good), to);
         Thread.Sleep(200);
@@ -320,11 +345,11 @@ public class Fixes061Tests
         {
             var path = Path.Combine(dir, "settings.json");
             new AppSettings { MicGainDb = 9 }.Save(path);
-            new AppSettings { MicGainDb = 12, PairingCode = "123456" }.Save(path);
+            new AppSettings { MicGainDb = 12, PairingCode = "K7Q2M9XPRT" }.Save(path);
             Assert.True(File.Exists(path + ".bak"));
             Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
             Assert.Equal(12, AppSettings.Load(path).MicGainDb);
-            Assert.Equal("123456", AppSettings.Load(path).PairingCode);
+            Assert.Equal("K7Q2M9XPRT", AppSettings.Load(path).PairingCode);
 
             File.WriteAllText(path, "{ not json");
             var s = AppSettings.Load(path, out var problem);

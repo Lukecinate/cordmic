@@ -154,6 +154,7 @@ internal sealed class AppController : ApplicationContext
         foreach (var m in migrated) Log(m);
         if (settingsProblem is not null) Log(settingsProblem);
         if (schemaNote is not null) { Log(schemaNote); Save(); }
+        if (_settings.PairingCodeReplaced) { Log("pairing code: the 6-digit code was replaced by a 10-character code (protocol v2); enter it once on the phone"); Save(); }
 
         var kind = AppUpdater.DetectKind();
         _updates = AppUpdater.Create(CurrentVersion, kind, () => _ui.Post(_ => Quit(), null), Log);
@@ -321,11 +322,14 @@ internal sealed class AppController : ApplicationContext
 
     private byte[]? _pairingKey;
 
-    /// <summary>Tether subnet (when an adapter is up) plus loopback, and the pairing key when the user enabled a code.</summary>
+    /// <summary>
+    /// Tether link (when an adapter is up) plus loopback, and the pairing key when the user enabled a code. The link is
+    /// bound to the adapter's interface index, so only datagrams that arrived on the tether adapter count.
+    /// </summary>
     private SourcePolicy CurrentPolicy()
     {
-        var subnets = _net.Current?.Subnet is { } sn ? new[] { sn } : Array.Empty<Ipv4Subnet>();
-        return new SourcePolicy(subnets, _pairingKey);
+        var links = _net.Current?.Link is { } l ? new[] { l } : Array.Empty<TrustedLink>();
+        return new SourcePolicy(links, _pairingKey);
     }
 
     private void RebuildPairingKey()
@@ -546,6 +550,8 @@ internal sealed class AppController : ApplicationContext
         }
         else if (!_audio.Playing)
             st = new(Health.Error, L.T("status.audioError.title"), _audio.LastError ?? L.T("status.audioError.fallback"), L.T("status.audioError.tip"));
+        else if (s?.Peer is null && _rx.RecentLegacyPeer is { } old)
+            st = new(Health.Warn, L.T("status.oldPhone.title"), L.T("status.oldPhone.detail", old), L.T("status.oldPhone.title"));
         else if (s?.Peer is null && _rx.PendingPairing is { } pend)
             st = new(Health.Warn, L.T("status.pairing.title"), L.T("status.pairing.detail", pend.Address), L.T("status.pairing.title"));
         else if (s?.Peer is null && _rx.RecentUntrustedSource is { } stranger)
@@ -845,7 +851,7 @@ internal sealed class AppController : ApplicationContext
             MessageBox.Show(L.T("menu.fixRoute.off"), "CordMic", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        if (!File.Exists(Paths.MetricScript))
+        if (Paths.MetricScript is null)
         {
             MessageBox.Show(L.T("dlg.noScript"), "CordMic", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;

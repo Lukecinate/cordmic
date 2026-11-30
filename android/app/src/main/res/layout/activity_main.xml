@@ -362,8 +362,8 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:importantForAutofill="no"
-                                    android:inputType="number"
-                                    android:maxLength="6"
+                                    android:inputType="textCapCharacters|textNoSuggestions|textVisiblePassword"
+                                    android:maxLength="13"
                                     android:maxLines="1" />
                             </com.google.android.material.textfield.TextInputLayout>
 

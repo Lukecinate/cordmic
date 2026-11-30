@@ -401,7 +401,9 @@ public class Release070Tests : IDisposable
         Assert.Equal(0, s.MicGainDb); // 1.1.1: existing users are reset to 0 dB
         Assert.Equal(OutputMode.Exclusive, s.OutputMode);
         Assert.Equal("id", s.Language);
-        Assert.Equal("123456", s.PairingCode);
+        // Protocol v2: a 6-digit code is replaced by a new 10-character code; pairing stays on.
+        Assert.True(Pairing.IsValidCode(s.PairingCode));
+        Assert.True(s.PairingCodeReplaced);
         Assert.Null(s.MigrateSchema(() => false)); // once only
         // round trip keeps the new fields
         var path = Path.Combine(_root, "rt.json");
