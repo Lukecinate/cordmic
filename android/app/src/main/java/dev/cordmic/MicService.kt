@@ -9,13 +9,23 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 
-/** Foreground service (type=microphone) that keeps streaming with the screen off / app in background. */
+/**
+ * Foreground service (type=microphone) that keeps streaming with the screen off and after the app is closed.
+ *
+ * What ends a session, by user action:
+ *  - Back, Home, switching apps, screen off: nothing. The service does not depend on any Activity.
+ *  - Swipe from Recents (task removed): nothing (changed after 1.1.1). The notification stays and keeps its Stop button.
+ *  - Stop in the notification, or the Stop button in the app: the session ends and the PC is told (BYE).
+ *  - Force stop (Settings > Apps > Force stop) or the system killing the process: Android ends every component of the
+ *    app at once; no code runs, so the PC only sees a timeout. An app cannot survive that, by design of Android.
+ */
 class MicService : Service() {
     private var accessoryLink: dev.cordmic.usb.AccessoryLink? = null
 
@@ -24,6 +34,7 @@ class MicService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastKey = ""
     private var wakeRenewedAt = 0L
+    private var wifiLocks: List<WifiManager.WifiLock> = emptyList()
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -47,7 +58,15 @@ class MicService : Service() {
         }
         if (streamer != null) {
             maybeAttachAccessory(intent)
-            return START_STICKY
+            return START_NOT_STICKY
+        }
+        if (intent == null) {
+            // The system re-delivers a null intent only to restart a service it killed. Android 14 does not let a
+            // microphone service start from the background, and a session never starts without a visible tap or an
+            // attached accessory, so there is nothing to resume: end quietly instead of crashing.
+            android.util.Log.i("CordMic", "service restart without a start request ignored")
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         if (intent?.action == ACTION_ACCESSORY && !accessoryUsable(intent)) {
             // Only AccessoryActivity sends this, after its own checks; re-checked here so the microphone never starts
@@ -59,16 +78,21 @@ class MicService : Service() {
         }
         createChannel()
         // Android 14 (API 34) requires the type; mic FGS must be started while the app is visible.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(NOTIF_ID, buildNotification(Streamer.State.STARTING, null), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(NOTIF_ID, buildNotification(Streamer.State.STARTING, null))
+        try {
+            startAsForeground()
+        } catch (e: Exception) {
+            // Not allowed to run as a microphone service now (permission revoked, app not visible on Android 14+).
+            // Nothing has been captured yet; end the request instead of crashing the app.
+            android.util.Log.w("CordMic", "foreground start refused: ${e.javaClass.simpleName}")
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         // 0.6.1 (audit L8): a non-counted lock with a 1 h timeout that the 1 s ticker renews every 30 min while the
         // service runs, instead of a fixed 12 h cap that lapsed silently. If the process dies, it expires within 1 h.
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CordMic:stream").apply { setReferenceCounted(false) }
         renewWakeLock(force = true)
+        acquireWifiLocks()
         // A session started from the USB accessory uses the settings saved in the app (manual address and pairing
         // code included), so it is never less protected than one started from the Start button.
         val saved = if (intent?.action == ACTION_ACCESSORY) getSharedPreferences(PREFS, MODE_PRIVATE) else null
@@ -109,24 +133,71 @@ class MicService : Service() {
         wakeRenewedAt = now
     }
 
+    /**
+     * Keeps the Wi-Fi radio out of power save while streaming, so a phone that sends over Wi-Fi does not drop packets
+     * with the screen off. Not needed on USB tethering. See [NetworkLockPolicy] for the per-version choice.
+     */
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLocks() {
+        val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+        wifiLocks = NetworkLockPolicy.modes(Build.VERSION.SDK_INT).mapNotNull { mode ->
+            try {
+                wm.createWifiLock(mode, "CordMic:stream").apply { setReferenceCounted(false); acquire() }
+            } catch (e: Exception) {
+                android.util.Log.w("CordMic", "wifi lock $mode refused: ${e.javaClass.simpleName}")
+                null
+            }
+        }
+    }
+
+    /** Releases the wake lock and the Wi-Fi locks; safe to call twice and when a start failed half-way. */
+    private fun releaseLocks() {
+        wakeLock?.let { try { if (it.isHeld) it.release() } catch (_: Exception) {} }; wakeLock = null
+        releaseWifiLocks()
+    }
+
+    private fun releaseWifiLocks() {
+        wifiLocks.forEach { try { if (it.isHeld) it.release() } catch (_: Exception) {} }
+        wifiLocks = emptyList()
+    }
+
     private fun shutdown(reason: String) {
         android.util.Log.i("CordMic", "service stop: $reason")
         handler.removeCallbacks(ticker)
         try { accessoryLink?.close() } catch (_: Exception) {}
         accessoryLink = null
         streamer?.stop(reason); streamer = null; current = null
-        wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+        releaseLocks()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    /**
+     * The user swiped the app out of Recents. From 0.8.0-beta.1 to 1.1.1 this ended the session, so closing the app
+     * stopped the microphone. The session now continues: the ongoing notification (with Stop) and the system
+     * microphone indicator stay visible, and only Stop, or the system killing the process, ends it.
+     *
+     * One exception: when the user has switched notifications off for CordMic (the permission was denied on
+     * Android 13+, or the channel was turned off), nothing in the notification shade would show or stop the
+     * session once the app is gone. Then closing the app ends the session, so the microphone is never left open
+     * without a visible control.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        shutdown("task-removed")
+        if (streamer != null && !stopControlVisible()) {
+            shutdown("task-removed")
+        } else {
+            android.util.Log.i("CordMic", "task removed, session continues (streaming=${streamer != null})")
+        }
         super.onTaskRemoved(rootIntent)
     }
 
+    private fun stopControlVisible(): Boolean {
+        val nm = getSystemService(NotificationManager::class.java) ?: return false
+        return NotificationPolicy.stopControlVisible(nm.areNotificationsEnabled(), nm.getNotificationChannel(CHANNEL)?.importance)
+    }
+
     override fun onDestroy() {
-        if (streamer != null) shutdown("destroy")
+        if (streamer != null) shutdown("destroy") else releaseLocks()
         super.onDestroy()
     }
 
@@ -229,6 +300,26 @@ class MicService : Service() {
 
         fun stop(ctx: Context) = ctx.startService(Intent(ctx, MicService::class.java).setAction(ACTION_STOP))
     }
+}
+
+/**
+ * Wi-Fi lock modes to hold while streaming. Android 14 maps the deprecated high-performance lock to the low-latency
+ * lock, so asking for both there would only hold the same lock twice. Before 14 the high-performance lock is the one
+ * documented to stay active with the screen off or the app in the background; the low-latency lock only works with
+ * the screen on and the app in the foreground. WifiManager constants are inlined so the policy runs in plain JVM tests.
+ */
+object NetworkLockPolicy {
+    const val MODE_FULL_HIGH_PERF = 3
+    const val MODE_FULL_LOW_LATENCY = 4
+    fun modes(sdk: Int): List<Int> =
+        if (sdk >= 34) listOf(MODE_FULL_LOW_LATENCY) else listOf(MODE_FULL_LOW_LATENCY, MODE_FULL_HIGH_PERF)
+}
+
+/** Whether the user can see, and stop, a running session from the notification shade. */
+object NotificationPolicy {
+    /** [channelImportance] is null when the channel does not exist yet; 0 is NotificationManager.IMPORTANCE_NONE. */
+    fun stopControlVisible(appNotificationsEnabled: Boolean, channelImportance: Int?): Boolean =
+        appNotificationsEnabled && (channelImportance == null || channelImportance > 0)
 }
 
 /** Wakelock renewal schedule (0.6.1): 1 h timeout, renewed every 30 min while streaming. */

@@ -79,7 +79,7 @@ class Fixes080Test {
     }
 
     @Test
-    fun micService_sendsByeOnTaskRemovedAndDestroy() {
+    fun micService_sendsByeOnDestroyAndStop_butNotOnTaskRemoved() {
         val src = java.io.File("src/main/java/dev/cordmic/MicService.kt").takeIf { it.exists() }
             ?: java.io.File("../src/main/java/dev/cordmic/MicService.kt")
         val text = if (src.exists()) src.readText() else {
@@ -96,8 +96,10 @@ class Fixes080Test {
             }
             found ?: error("MicService.kt not found from $here")
         }
+        // After 1.1.1: swiping the app out of Recents ends the session only when no Stop control is visible
+        // (notifications off). The behaviour itself is covered in BackgroundServiceTest.
         assertTrue(text.contains("override fun onTaskRemoved"))
-        assertTrue(text.contains("shutdown(\"task-removed\")"))
+        assertTrue(text.contains("!stopControlVisible()"))
         assertTrue(text.contains("shutdown(\"destroy\")"))
         assertTrue(text.contains("shutdown(\"notification\")"))
         val st = src.parentFile?.resolve("Streamer.kt")?.takeIf { it.exists() }?.readText()
