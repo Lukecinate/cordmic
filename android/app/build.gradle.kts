@@ -5,6 +5,15 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// SDK 34 jar used by @Config(sdk = [34]) tests. Kept off the test classpath: Robolectric loads it
+// from robolectric.dependency.dir (see unitTests.all and the Test task doFirst below).
+val robolectricSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isVisible = false
+}
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+
 android {
     namespace = "dev.cordmic"
     compileSdk = 34
@@ -68,12 +77,18 @@ android {
                 if (project.hasProperty("recordScreenshots")) {
                     test.systemProperty("cordmic.screenshots.dir", rootProject.file("../docs/screenshots").absolutePath)
                 }
+                // Robolectric otherwise downloads the Android SDK jar at test time. That HTTP fetch failed on the
+                // CodeQL runner (MavenArtifactFetcher, HTTP error) while the same tests passed in ci.yml on the
+                // same commit. The tests use a Gradle-resolved copy and never contact Maven.
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
             }
         }
     }
 }
 
 dependencies {
+    add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
@@ -84,3 +99,13 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
 }
 
+
+tasks.withType<Test>().configureEach {
+    doFirst {
+        copy {
+            from(robolectricSdk)
+            into(robolectricSdkDir)
+            include("*.jar")
+        }
+    }
+}

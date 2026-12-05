@@ -68,7 +68,7 @@ class MicService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_ACCESSORY && !accessoryUsable(intent)) {
+        if (intent.action == ACTION_ACCESSORY && !accessoryUsable(intent)) {
             // Only AccessoryActivity sends this, after its own checks; re-checked here so the microphone never starts
             // for an accessory this app cannot open. The service must still enter the foreground once it was started.
             createChannel()
@@ -95,27 +95,27 @@ class MicService : Service() {
         acquireWifiLocks()
         // A session started from the USB accessory uses the settings saved in the app (manual address and pairing
         // code included), so it is never less protected than one started from the Start button.
-        val saved = if (intent?.action == ACTION_ACCESSORY) getSharedPreferences(PREFS, MODE_PRIVATE) else null
+        val saved = if (intent.action == ACTION_ACCESSORY) getSharedPreferences(PREFS, MODE_PRIVATE) else null
         val cfg = Streamer.Config(
-            manualHost = intent?.getStringExtra(EXTRA_HOST) ?: saved?.getString("ip", null),
-            port = intent?.getIntExtra(EXTRA_PORT, Protocol.DEFAULT_PORT) ?: Protocol.DEFAULT_PORT,
-            preset = intent?.getIntExtra(EXTRA_PRESET, 6) ?: 6,
-            useAAudio = intent?.getBooleanExtra(EXTRA_AAUDIO, true) ?: true,
-            noiseCancellation = intent?.getBooleanExtra(EXTRA_NC, true) ?: true,
-            gainDb = intent?.getFloatExtra(EXTRA_GAIN, VoiceChain.DEFAULT_GAIN_DB.toFloat())?.toDouble() ?: VoiceChain.DEFAULT_GAIN_DB,
-            noiseMode = NoiseMode.from(intent?.getIntExtra(EXTRA_NC_MODE, -1) ?: -1).let {
-                if ((intent?.getIntExtra(EXTRA_NC_MODE, -1) ?: -1) < 0)
-                    if (intent?.getBooleanExtra(EXTRA_NC, true) != false) NoiseMode.LIGHT else NoiseMode.OFF
+            manualHost = intent.getStringExtra(EXTRA_HOST) ?: saved?.getString("ip", null),
+            port = intent.getIntExtra(EXTRA_PORT, Protocol.DEFAULT_PORT),
+            preset = intent.getIntExtra(EXTRA_PRESET, 6),
+            useAAudio = intent.getBooleanExtra(EXTRA_AAUDIO, true),
+            noiseCancellation = intent.getBooleanExtra(EXTRA_NC, true),
+            gainDb = intent.getFloatExtra(EXTRA_GAIN, VoiceChain.DEFAULT_GAIN_DB.toFloat()).toDouble(),
+            noiseMode = NoiseMode.from(intent.getIntExtra(EXTRA_NC_MODE, -1)).let {
+                if (intent.getIntExtra(EXTRA_NC_MODE, -1) < 0)
+                    if (intent.getBooleanExtra(EXTRA_NC, true)) NoiseMode.LIGHT else NoiseMode.OFF
                 else it
             },
-            voiceClarity = intent?.getBooleanExtra(EXTRA_CLARITY, true) ?: true,
-            autoVolume = intent?.getBooleanExtra(EXTRA_AGC, true) ?: true,
-            frontFocus = intent?.getBooleanExtra(EXTRA_FRONT_FOCUS, true) ?: true,
-            frontFocusAr = intent?.getBooleanExtra(EXTRA_FRONT_FOCUS_AR, false) ?: false,
-            autoOptimize = intent?.getBooleanExtra(EXTRA_AUTO_OPTIMIZE, true) ?: true,
-            userSetGain = intent?.getBooleanExtra(EXTRA_USER_SET_GAIN, false) ?: false,
-            upgradeGainNudge = intent?.getBooleanExtra(EXTRA_UPGRADE_GAIN_NUDGE, false) ?: false,
-            pairingCode = Pairing.normalize(intent?.getStringExtra(EXTRA_PAIR_CODE) ?: saved?.getString("pairCode", null)),
+            voiceClarity = intent.getBooleanExtra(EXTRA_CLARITY, true),
+            autoVolume = intent.getBooleanExtra(EXTRA_AGC, true),
+            frontFocus = intent.getBooleanExtra(EXTRA_FRONT_FOCUS, true),
+            frontFocusAr = intent.getBooleanExtra(EXTRA_FRONT_FOCUS_AR, false),
+            autoOptimize = intent.getBooleanExtra(EXTRA_AUTO_OPTIMIZE, true),
+            userSetGain = intent.getBooleanExtra(EXTRA_USER_SET_GAIN, false),
+            upgradeGainNudge = intent.getBooleanExtra(EXTRA_UPGRADE_GAIN_NUDGE, false),
+            pairingCode = Pairing.normalize(intent.getStringExtra(EXTRA_PAIR_CODE) ?: saved?.getString("pairCode", null)),
         )
         streamer = Streamer(applicationContext, cfg).also { current = it; it.start() }
         maybeAttachAccessory(intent)
