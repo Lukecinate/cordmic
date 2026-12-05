@@ -52,6 +52,20 @@ update hint on both sides instead of failing silently. Android `versionCode` is 
 - The troubleshooting script path is now `%ProgramData%\CordMic\bin\set-tether-metric.ps1` (the `tools\` copy
   remains for portable installs).
 
+### Fixed
+- Android: closing the app no longer stops the microphone. Swiping CordMic out of the recent-apps list ended the
+  streaming session (releases from 0.8.0-beta.1 to 1.1.1 stopped the service on task removal). The session now keeps
+  running, the ongoing notification with its Stop button stays, and the system microphone indicator stays on. Back,
+  Home and screen off were not affected. Stop in the notification still ends the session and tells the PC. Android
+  cannot keep an app running after *Force stop*, or after the system ends the process; in that case the PC reports a
+  timeout.
+- Android: the microphone service is never restarted by the system without a start request (Android 14 does not
+  allow a microphone service to start from the background), and a refused foreground start ends the request instead
+  of crashing the app.
+- Android: while streaming, the Wi-Fi radio is kept out of power save (a low-latency Wi-Fi lock, plus the
+  high-performance lock before Android 14). It has no effect on USB tethering.
+- Android: removed the unused `FOREGROUND_SERVICE_CONNECTED_DEVICE` permission.
+
 ## [1.1.1] - 2026-11-25
 
 Manual mic gain, and a ceiling that keeps the level meter out of the yellow zone. The 1.1.0 podcast chain is

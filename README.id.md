@@ -274,6 +274,15 @@ PC), paket terkirim, error kirim, dan umur balasan PC terakhir.
 4. Di HP dengan manajemen baterai agresif, izinkan penggunaan background tanpa batas (Samsung:
    *Pengaturan → Aplikasi → CordMic → Baterai → Tidak dibatasi*, dan pastikan CordMic tidak ada di "Aplikasi tidur").
 
+   **Menutup aplikasi.** Streaming tetap jalan saat kamu menekan Kembali atau Home, pindah aplikasi, mematikan layar,
+   atau menggeser CordMic dari daftar aplikasi terbaru. Notifikasi tetap ada (dengan tombol **Hentikan**) dan Android
+   tetap menampilkan indikator mikrofon. Ketuk **Hentikan** di aplikasi atau di notifikasi untuk mengakhirinya.
+   Android mengakhiri stream untuk seterusnya saat kamu memakai *Paksa berhenti* (Pengaturan → Aplikasi → CordMic)
+   atau saat sistem mematikan aplikasi untuk menghemat memori atau baterai; PC lalu menampilkan "phone … timed out"
+   dan kamu harus mengetuk **Mulai** lagi dari layar aplikasi (Android 14+ tidak mengizinkan mikrofon dimulai dari
+   background). Beberapa HP Samsung punya pembersih tambahan ("Tutup semua", Perawatan perangkat, "Aplikasi tidur",
+   Baterai → Tidak dibatasi): jika stream berhenti setelah aplikasi ditutup, periksa itu dulu.
+
 Aplikasi mengikuti tema terang/gelap dan bahasa sistem (Inggris atau Indonesia). Android 14+ hanya mengizinkan
 foreground service mikrofon dimulai saat aplikasi terlihat, jadi **Mulai** harus diketuk dari layar aplikasi dan
 layanan tidak mulai sendiri setelah reboot.
@@ -415,6 +424,7 @@ ke installer sistem (Install diketuk sekali; "install unknown apps" mungkin dimi
 | Ping game naik atau kuota HP terpakai setelah HP dicolok | *Berhenti memakai kuota HP…* di menu tray (atau jalankan `%ProgramData%\CordMic\bin\set-tether-metric.ps1` sebagai administrator), atau matikan data seluler HP |
 | Discord tidak mendengar apa-apa | Perangkat input harus **CABLE Output** (bukan CABLE Input) |
 | Suara terlalu diproses atau terlambat | Pakai *Voice recognition* di HP. Dengan *Voice communication*, matikan noise suppression dan echo cancellation Discord |
+| "phone … timed out" di log PC setelah aplikasi ditutup | Aplikasi di-*Paksa berhenti* atau dimatikan sistem atau pembersih HP (menggeser dari aplikasi terbaru tidak mengakhirinya). Atur CordMic ke *Baterai → Tidak dibatasi*, keluarkan dari "Aplikasi tidur", lalu ketuk **Mulai** lagi |
 | Pemeriksaan pembaruan gagal | PC atau HP perlu akses internet lewat koneksi biasanya (bukan link tethering). File juga bisa diunduh dari halaman Releases |
 
 Perbaikan metric manual (PowerShell sebagai administrator):

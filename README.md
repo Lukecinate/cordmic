@@ -273,6 +273,15 @@ receives), packets sent, send errors and the age of the last PC reply.
 4. On phones with aggressive battery management, allow unrestricted background use (Samsung:
    *Settings → Apps → CordMic → Battery → Unrestricted*, and keep CordMic out of "Sleeping apps").
 
+   **Closing the app.** Streaming continues when you press Back or Home, switch apps, turn the screen off, or swipe
+   CordMic out of the recent-apps list. The notification stays (with **Stop**) and Android keeps showing the
+   microphone indicator. Tap **Stop** in the app or in the notification to end it. Android ends the stream for
+   good when you use *Force stop* (Settings → Apps → CordMic) or when the system kills the app to free memory or
+   because of battery limits; the PC then shows "phone … timed out" and you must tap **Start** again from the app
+   screen (Android 14+ does not let the microphone start from the background). Some Samsung phones have extra
+   cleaners ("Close all", Device care, "Sleeping apps", Battery → Unrestricted): if the stream stops after closing
+   the app, check those first.
+
 The app follows the system light/dark theme and language (English or Bahasa Indonesia). Android 14+ only allows a
 microphone foreground service to start while the app is visible, so **Start** must be tapped from the app screen
 and the service does not start after a reboot.
@@ -409,6 +418,7 @@ also requires the APK signing certificate to match the installed app and hands t
 | Game ping rises or mobile data is used after plugging in the phone | *Stop using phone data…* in the tray menu (or run `%ProgramData%\CordMic\bin\set-tether-metric.ps1` as administrator), or turn off mobile data on the phone |
 | Discord hears nothing | The input device must be **CABLE Output** (not CABLE Input) |
 | Audio sounds over-processed or delayed | Use *Voice recognition* on the phone. With *Voice communication*, turn off Discord's noise suppression and echo cancellation |
+| "phone … timed out" in the PC log after closing the app | The app was force-stopped or ended by the system or a phone cleaner (a swipe from recent apps does not end it). Set CordMic to *Battery → Unrestricted*, keep it out of "Sleeping apps", and tap **Start** again |
 | Update check fails | The PC or phone needs internet access through its normal connection (not the tether link). Downloads can also be taken from the Releases page |
 
 Manual metric fix (PowerShell as administrator):
