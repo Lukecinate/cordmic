@@ -9,7 +9,7 @@ CordMic turns an Android phone into a low-latency PC microphone over a **USB cab
 cleans up the voice, streams it to a Windows tray app, and the tray app plays it into a virtual audio cable that
 Discord, Zoom, OBS and games can select as a microphone.
 
-Current stable version: **1.1.1** (manual mic gain and a yellow-safe ceiling, see [Voice processing](#voice-processing)). It is the GitHub latest release and is offered by the in-app updater to 1.1.0, 1.0.0, 0.7.2 and 0.8.0-beta installs ([changelog](CHANGELOG.md), [latest](https://github.com/Lukecinate/cordmic/releases/latest)). Pre-releases 0.8.0-beta.1–beta.3 remain on the [Releases](https://github.com/Lukecinate/cordmic/releases) page and are not offered by automatic updates.
+Current stable version: **1.1.2** (phone app keeps streaming after it is closed; protocol version 2 with mutual pairing, so update the phone and the PC together). It is the GitHub latest release and is offered by the in-app updater to 1.1.1, 1.1.0, 1.0.0, 0.7.2 and 0.8.0-beta installs ([changelog](CHANGELOG.md), [latest](https://github.com/Lukecinate/cordmic/releases/latest)). Pre-releases 0.8.0-beta.1–beta.3 remain on the [Releases](https://github.com/Lukecinate/cordmic/releases) page and are not offered by automatic updates.
 
 USB over the accessory path remains **experimental**, off by default, and untested on hardware. Automatic mode still uses USB tethering. Hardware gate G-M1 has not been passed; this release does not claim that the accessory path works on a real phone. Company and managed-PC deployment is **unsupported** until a later review; there is no admin install guide.
 
@@ -698,6 +698,7 @@ Without a phone, `python sim_sender.py --host 127.0.0.1 --seconds 10` sends a 44
 
 | Version | Highlights |
 |---|---|
+| 1.1.2 | Phone app keeps streaming after it is closed; protocol version 2 (mutual pairing with a 10-character code, per-packet tags, endpoint-bound peers) and installer hardening, so phone and PC must both be 1.1.2 |
 | 1.1.1 | Manual mic gain −24 to +24 dB (default 0 dB, knob and slider), no auto-boost, limiter and true-peak guard at −10 dBFS so the meter stays below yellow (−9 dBFS); optional GainExt on the wire |
 | 1.1.0 | Podcast voice chain in every preset (gated AGC, dynamic EQ, compressor, look-ahead limiter, dereverb, dialog isolation, true-peak guard), on by default with a Settings switch; release workflow skips SignPath cleanly |
 | 1.0.0 | First supported stable after 0.7.2: Settings page scrolling, NSIS 3.13, .NET 8.0.34 in the self-contained app, USB accessory path still experimental, off, and untested on hardware |

@@ -9,7 +9,7 @@ Android **USB tethering**, jadi tidak perlu Wi-Fi, USB debugging/ADB, atau drive
 suara, mengirimnya ke aplikasi tray Windows, lalu aplikasi tray memutarnya ke kabel audio virtual yang bisa dipilih
 Discord, Zoom, OBS, dan game sebagai mikrofon.
 
-Versi stabil saat ini: **1.1.1** (gain mic manual dan plafon di bawah zona kuning, lihat [Pemrosesan suara](#pemrosesan-suara)). Ini rilis *latest* di GitHub, dan pembaruan dalam aplikasi menawarkannya ke pemasangan 1.1.0, 1.0.0, 0.7.2 serta ke beta 0.8.0 ([changelog](CHANGELOG.md), [stabil terbaru](https://github.com/Lukecinate/cordmic/releases/latest)). Pra-rilis 0.8.0-beta.1–beta.3 tetap ada di halaman [Releases](https://github.com/Lukecinate/cordmic/releases) dan tidak ditawarkan oleh pembaruan otomatis.
+Versi stabil saat ini: **1.1.2** (aplikasi HP tetap streaming setelah ditutup; protokol versi 2 dengan pairing dua arah, jadi perbarui HP dan PC bersamaan). Ini rilis *latest* di GitHub, dan pembaruan dalam aplikasi menawarkannya ke pemasangan 1.1.1, 1.1.0, 1.0.0, 0.7.2 serta ke beta 0.8.0 ([changelog](CHANGELOG.md), [stabil terbaru](https://github.com/Lukecinate/cordmic/releases/latest)). Pra-rilis 0.8.0-beta.1–beta.3 tetap ada di halaman [Releases](https://github.com/Lukecinate/cordmic/releases) dan tidak ditawarkan oleh pembaruan otomatis.
 
 Jalur USB aksesori tetap **eksperimental**, mati secara bawaan, dan belum diuji di perangkat keras. Mode otomatis tetap memakai tethering USB. Gerbang perangkat keras G-M1 belum dilalui; rilis ini tidak menyatakan bahwa jalur aksesori sudah berfungsi di HP nyata. Pemasangan di PC perusahaan atau yang dikelola TI **belum didukung** sampai ada tinjauan tersendiri; tidak ada panduan instalasi untuk admin.
 
@@ -701,6 +701,7 @@ mensimulasikan link buruk).
 
 | Versi | Sorotan |
 |---|---|
+| 1.1.2 | Aplikasi HP tetap streaming setelah ditutup; protokol versi 2 (pairing dua arah dengan kode 10 karakter, tag per paket, peer terikat endpoint) dan penguatan installer, jadi HP dan PC harus sama-sama 1.1.2 |
 | 1.1.1 | Gain mic manual −24 sampai +24 dB (bawaan 0 dB, knob dan penggeser), tanpa auto-boost, limiter dan penjaga true-peak di −10 dBFS agar meter tetap di bawah zona kuning (−9 dBFS); GainExt opsional pada kabel |
 | 1.1.0 | Rantai suara podcast di setiap preset (AGC bergerbang, EQ dinamis, kompresor, limiter look-ahead, dereverb, isolasi dialog, penjaga true-peak), aktif secara bawaan dengan sakelar di Pengaturan; workflow rilis melewati SignPath dengan bersih |
 | 1.0.0 | Stabil pertama yang didukung setelah 0.7.2: pengguliran halaman Pengaturan, NSIS 3.13, .NET 8.0.34 di aplikasi self-contained, jalur USB aksesori tetap eksperimental, mati, dan belum diuji di perangkat keras |

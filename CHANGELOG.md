@@ -4,10 +4,13 @@ All notable changes to CordMic are documented here. Versions follow [Semantic Ve
 
 ## [Unreleased]
 
-Security fixes from an internal review of the network, pairing and installer paths. **The wire protocol moves to
-version 2: phone and PC must be updated together.** A version 1 peer (CordMic 1.1.1 or older) is refused with an
-update hint on both sides instead of failing silently. Android `versionCode` is unchanged. See
-[docs/SECURITY.md](docs/SECURITY.md).
+## [1.1.2] - 2026-12-06
+
+Security fixes from an internal review of the network, pairing and installer paths, and a fix for the phone app
+stopping when it is closed. **The wire protocol moves to version 2: phone and PC must be updated together.** A
+version 1 peer (CordMic 1.1.1 or older) is refused with an update hint on both sides instead of failing silently.
+Android `versionCode` is 28 / `versionName` 1.1.2. Windows builds are unsigned while SignPath is not configured;
+verify downloads with `SHA256SUMS`. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ### Security
 - Phone: a HELLO from any host could move an active stream to that host. The phone now takes control packets only
@@ -65,6 +68,8 @@ update hint on both sides instead of failing silently. Android `versionCode` is 
 - Android: while streaming, the Wi-Fi radio is kept out of power save (a low-latency Wi-Fi lock, plus the
   high-performance lock before Android 14). It has no effect on USB tethering.
 - Android: removed the unused `FOREGROUND_SERVICE_CONNECTED_DEVICE` permission.
+- Release workflow: the draft job uploads only the APK from the Gradle output, not its `baselineProfiles` folder,
+  which made `gh release create` fail for the 1.1.1 tag.
 
 ## [1.1.1] - 2026-11-25
 
