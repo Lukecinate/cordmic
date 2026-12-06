@@ -40,6 +40,7 @@ class GainControlView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
     private var knobDown = false
     private var barDown = false
     private var lastTapMs = 0L
+    private var lastUserEditMs: Long? = null
 
     var onGainChanged: ((Double) -> Unit)? = null
 
@@ -66,13 +67,23 @@ class GainControlView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
         value = v
     }
 
+    /**
+     * True when the PC may move this control. Focus does not count (the view keeps it after the first touch); only a
+     * drag in progress or an edit made a moment ago does. [nowMs] is injectable for tests.
+     */
+    fun mayFollowHost(nowMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean =
+        GainFollow.mayFollowHost(knobDown || barDown, nowMs, lastUserEditMs)
+
     private fun commit(v: Double, fromUser: Boolean) {
         val n = VoiceChain.snapGain(v)
         if (kotlin.math.abs(n - db) < 0.001) return
         db = n
         refreshAccess()
         invalidate()
-        if (fromUser) onGainChanged?.invoke(db)
+        if (fromUser) {
+            lastUserEditMs = android.os.SystemClock.elapsedRealtime()
+            onGainChanged?.invoke(db)
+        }
     }
 
     private fun refreshAccess() {

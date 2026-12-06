@@ -4,6 +4,17 @@ All notable changes to CordMic are documented here. Versions follow [Semantic Ve
 
 ## [Unreleased]
 
+### Fixed
+- Mic gain did not stay in sync between the PC and the phone. Both apps stopped updating their gain control once
+  the user had touched it, because the control kept keyboard focus and a refresh skipped any control that had focus.
+  The PC window and the phone now follow the other device unless the control is being dragged or was edited in the
+  last 1.5 s. On the phone, the same check also froze the noise, clarity, auto-volume and front-focus switches.
+- A gain change made on the phone before the first PC packet arrived left the two sides at different values for good
+  (both revisions were 1, each side ignored the other). A simultaneous edit now resolves the same way on both sides:
+  the PC's value wins. The wire format is unchanged and older 1.1.2 peers keep working (they just keep the old tie).
+- Phone: a gain change could briefly be reported with its new revision but the old value, so the PC kept the old one.
+- Phone: a gain set from the PC is now saved, so the next Start uses what the screen showed.
+
 ## [1.1.2] - 2026-12-06
 
 Security fixes from an internal review of the network, pairing and installer paths, and a fix for the phone app

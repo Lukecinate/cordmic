@@ -220,8 +220,10 @@ class Streamer(context: Context, private val cfg: Config) {
     fun applyGain(db: Double, fromUser: Boolean = true) {
         val v = VoiceChain.snapGain(db)
         if (kotlin.math.abs(gainDb - v) < 0.05) return
-        if (fromUser) sync.bump(SyncField.GAIN, SyncOrigin.PHONE)
+        // Value first, revision second: the control thread reads the revision, then the value. The other order let a PONG
+        // carry the new revision with the old gain, and the PC kept the old gain for good.
         gainDb = v
+        if (fromUser) sync.bump(SyncField.GAIN, SyncOrigin.PHONE)
     }
 
     private fun openEngine(): CaptureEngine? {
@@ -413,7 +415,7 @@ class Streamer(context: Context, private val cfg: Config) {
         engine?.close()
     }
 
-    private fun applyPing(c: Protocol.PingControl) {
+    internal fun applyPing(c: Protocol.PingControl) {
         val payload = c.sync
         if (payload != null) {
             peerSync = true

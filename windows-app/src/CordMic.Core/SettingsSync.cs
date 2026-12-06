@@ -21,9 +21,9 @@ public readonly record struct FieldRev(byte Seq, SyncOrigin Origin)
 }
 
 /// <summary>
-/// Last-write-wins sync for live settings. A higher sequence always wins; equal
-/// sequences are treated as an echo or a simultaneous edit and left untouched
-/// (no snap-back, no ping-pong). Sequence 0 means "unspecified" and never overrides.
+/// Last-write-wins sync for live settings. A higher sequence always wins. An equal sequence from the same writer is
+/// an echo and is ignored (no snap-back, no ping-pong); an equal sequence from different writers is a simultaneous
+/// edit, which the PC wins on both sides. Sequence 0 means "unspecified" and never overrides.
 /// </summary>
 public static class SettingsSync
 {
@@ -69,7 +69,10 @@ public static class SettingsSync
     {
         if (localBusy) return false;
         if (remote.Seq == 0) return false;
-        return SeqAhead(remote.Seq, local.Seq);
+        if (SeqAhead(remote.Seq, local.Seq)) return true;
+        // Same sequence from the other writer is a simultaneous edit (for example the phone moved the gain before its
+        // first PING arrived). Both sides must pick the same winner or they stay different for good: the PC wins.
+        return remote.Seq == local.Seq && remote.Origin == SyncOrigin.Pc && local.Origin == SyncOrigin.Phone;
     }
 
     public static void Write(Span<byte> dst, byte flags2, ReadOnlySpan<FieldRev> revs)
