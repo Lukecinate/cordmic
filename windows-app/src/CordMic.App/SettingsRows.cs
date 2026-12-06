@@ -33,10 +33,14 @@ internal abstract class Row : DoubleBufferedPanel
         return false;
     }
 
+    /// <summary>
+    /// Height a label needs for width <paramref name="w"/>. Two pixels are added: Label draws with slightly different
+    /// padding than MeasureText, and at 125-150 % the last line lost its descenders on some laptops.
+    /// </summary>
     internal static int Measure(Label l, int w) =>
         string.IsNullOrEmpty(l.Text) ? 0
             : TextRenderer.MeasureText(l.Text, l.Font, new Size(Math.Max(1, w), int.MaxValue),
-                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix).Height;
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix).Height + 2;
 
     protected static Label Lbl(Font font, Color color, string? text = null) => new()
     {
@@ -123,69 +127,6 @@ internal static class WheelGuard
                 return true;
             }
         }
-        return false;
-    }
-}
-
-/// <summary>
-/// 1.0.0: WinForms delivers WM_MOUSEWHEEL to the control under the cursor. Labels, toggles, buttons
-/// and row panels were swallowing the wheel, so the Settings page only scrolled when the cursor was
-/// over a slider, an open combo, or a sliver of empty padding. This process-wide filter forwards the
-/// wheel to the page whenever the cursor is over it, unless a combo box is dropped down.
-/// </summary>
-internal sealed class PageWheelFilter : IMessageFilter
-{
-    private const int WM_MOUSEWHEEL = 0x020A;
-    private readonly Control _viewport;
-    private readonly IWheelScroll _page;
-
-    public PageWheelFilter(Control viewport, IWheelScroll page)
-    {
-        _viewport = viewport;
-        _page = page;
-    }
-
-    public bool PreFilterMessage(ref Message m)
-    {
-        if (m.Msg != WM_MOUSEWHEEL) return false;
-        if (_viewport.IsDisposed || !_viewport.IsHandleCreated) return false;
-        var form = _viewport.FindForm();
-        if (form is null || form.IsDisposed || !form.Visible) return false;
-        var client = _viewport.PointToClient(Control.MousePosition);
-        if (!_viewport.ClientRectangle.Contains(client)) return false;
-        if (ComboDropped(form)) return false;
-        if (WantsValueWheel(form)) return false;
-        _page.Wheel(unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF)));
-        return true;
-    }
-
-    /// <summary>True when the control under the cursor (or a focused gain editor) should keep the wheel.</summary>
-    internal static bool WantsValueWheel(Control root)
-    {
-        var c = DeepChildAt(root, root.PointToClient(Control.MousePosition));
-        for (Control? p = c; p is not null; p = p.Parent)
-            if (p is IPreferWheelValue v && v.WantsWheel) return true;
-        return false;
-    }
-
-    internal static Control? DeepChildAt(Control root, Point client)
-    {
-        Control? cur = root;
-        var pt = client;
-        while (true)
-        {
-            var child = cur.GetChildAtPoint(pt, GetChildAtPointSkip.Invisible | GetChildAtPointSkip.Disabled);
-            if (child is null || child == cur) return cur;
-            pt = child.PointToClient(cur.PointToScreen(pt));
-            cur = child;
-        }
-    }
-
-    internal static bool ComboDropped(Control root)
-    {
-        if (root is ComboBox { DroppedDown: true, Visible: true }) return true;
-        foreach (Control c in root.Controls)
-            if (ComboDropped(c)) return true;
         return false;
     }
 }
@@ -367,59 +308,7 @@ internal sealed class ChoiceRow : Row
     }
 }
 
-internal sealed class SliderRow : Row
-{
-    private readonly Label _title, _value, _help;
-    private readonly PageTrackBar _bar;
-    private readonly Func<int> _get;
-    private readonly Func<int, string> _fmt;
-    private readonly System.Windows.Forms.Timer _debounce = new() { Interval = 250 };
-
-    public SliderRow(SettingsForm f, string title, string? help, int min, int max, Func<int> get, Action<int> set, Func<int, string> fmt) : base(f)
-    {
-        _get = get; _fmt = fmt;
-        _title = Lbl(Fonts.Strong, Theme.Ink, title);
-        _value = Lbl(Fonts.Strong, Theme.Accent);
-        _value.TextAlign = ContentAlignment.TopRight;
-        _help = Lbl(Fonts.Small, Theme.Muted, help);
-        _bar = new PageTrackBar { Minimum = min, Maximum = max, TickFrequency = 6, SmallChange = 1, LargeChange = 3, AutoSize = false, BackColor = Theme.Surface, AccessibleName = title, AccessibleDescription = help };
-        _bar.ValueChanged += (_, _) =>
-        {
-            _value.Text = _fmt(_bar.Value);
-            if (Suppress) return;
-            _debounce.Stop(); _debounce.Start();
-        };
-        _debounce.Tick += (_, _) => { _debounce.Stop(); set(_bar.Value); };
-        // Audit L3: a change still waiting in the debounce is applied, not dropped, when the row goes away.
-        Disposed += (_, _) => { if (_debounce.Enabled) { _debounce.Stop(); try { set(_bar.Value); } catch (Exception) { } } _debounce.Dispose(); };
-        Controls.AddRange(new Control[] { _title, _value, _bar, _help });
-    }
-
-    public override int Arrange(int width)
-    {
-        int vw = Sx(90);
-        Place(_title, 0, 0, width - vw);
-        int y = Place(_value, width - vw, 0, vw);
-        y = Math.Max(y, _title.Bottom);
-        _bar.SetBounds(-Sx(4), y + Sx(4), Math.Min(width, Sx(440)) + Sx(8), Sx(34));
-        y = _bar.Bottom;
-        if (!string.IsNullOrEmpty(_help.Text)) y = Place(_help, 0, y + Sx(2), width);
-        return y;
-    }
-
-    public override bool RefreshValue()
-    {
-        base.RefreshValue();
-        if (!_debounce.Enabled && CanWrite(_bar))
-        {
-            int v = Math.Clamp(_get(), _bar.Minimum, _bar.Maximum);
-            if (_bar.Value != v) { Suppress = true; _bar.Value = v; Suppress = false; }
-        }
-        return SetText(_value, _fmt(_bar.Value)) && false;
-    }
-}
-
-/// <summary>Mic gain: knob, slider and dB readout, kept in sync. Wheel over the editor adjusts gain, not the page.</summary>
+/// <summary>Mic gain: knob, slider and dB readout, kept in sync. The wheel adjusts gain only while the editor is focused and under the pointer; otherwise it scrolls the page.</summary>
 internal sealed class GainRow : Row
 {
     private readonly Label _title, _help;
@@ -508,7 +397,8 @@ internal sealed class SegmentedRow : Row
         y += Sx(8);
         int n = _buttons.Count, gap = Sx(8), h = Sx(36);
         int bw = Math.Min(Sx(170), (width - gap * (n - 1)) / Math.Max(1, n));
-        bool stacked = bw < Sx(112);
+        int need = _buttons.Count == 0 ? 0 : _buttons.Max(b => TextRenderer.MeasureText(b.Button.Text, Fonts.Strong).Width) + Sx(24);
+        bool stacked = bw < Math.Max(Sx(112), need);
         for (int i = 0; i < n; i++)
         {
             var b = _buttons[i].Button;
@@ -741,7 +631,6 @@ internal sealed class UpdateCardRow : Row
 {
     private readonly Label _title, _meta, _status, _note;
     private readonly Button _primary, _cancel;
-    private readonly LinkLabel _page;
     private readonly ThinProgress _bar;
     private readonly StepStrip _steps;
     private Action? _primaryAction;
@@ -757,12 +646,11 @@ internal sealed class UpdateCardRow : Row
         _note = Lbl(Fonts.Small, Theme.Muted, L.T(app.InstallKind == InstallKind.Portable ? "set.update.notePortable" : "set.update.noteInstalled"));
         _primary = MakeButton(L.T("set.update.check"), primary: true);
         _cancel = MakeButton(L.T("set.update.cancel"), primary: false);
-        _page = MakeLink(L.T("set.releasePage") + " \u2197", app.OpenReleasePage);
         _bar = new ThinProgress(f);
         _steps = new StepStrip(f);
         _primary.Click += (_, _) => _primaryAction?.Invoke();
         _cancel.Click += (_, _) => app.CancelUpdate();
-        Controls.AddRange(new Control[] { _title, _meta, _status, _bar, _steps, _primary, _cancel, _page, _note });
+        Controls.AddRange(new Control[] { _title, _meta, _status, _bar, _steps, _primary, _cancel, _note });
     }
 
     private bool ShowProgress(UpdateState s) => s.Phase == UpdatePhase.Downloading;
@@ -786,12 +674,6 @@ internal sealed class UpdateCardRow : Row
         _primary.Location = new Point(pad, y);
         int x = _primary.Right + Sx(10);
         if (_cancel.Visible) { SizeButton(_cancel); _cancel.Location = new Point(x, y); x = _cancel.Right + Sx(14); }
-        if (_page.Visible)
-        {
-            var sz = TextRenderer.MeasureText(_page.Text, _page.Font);
-            if (x + sz.Width > pad + inner) { PlaceLink(_page, pad, _primary.Bottom + Sx(8)); y = _page.Bottom - _primary.Height; }
-            else _page.SetBounds(x, y + (_primary.Height - sz.Height) / 2, sz.Width + 4, sz.Height + 2);
-        }
         y += _primary.Height;
         _note.Visible = ShowNote(s);
         if (_note.Visible) y = Place(_note, pad, y + Sx(12), inner);
@@ -822,7 +704,8 @@ internal sealed class UpdateCardRow : Row
             case UpdatePhase.Installing:
                 caption = L.T("set.update.install"); _primaryAction = null; enabled = false; break;
             case UpdatePhase.Failed when s.Error is UpdateError.NotWritable or UpdateError.NoAsset:
-                caption = L.T("set.releasePage") + " \u2197"; _primaryAction = app.OpenReleasePage; break;
+                // 1.1.3: the download page has its own link row under the card; the button no longer repeats it.
+                caption = L.T("set.update.check"); _primaryAction = app.CheckForUpdates; break;
             case UpdatePhase.Failed when s.Error == UpdateError.Declined && s.Tag is not null:
                 caption = L.T("set.update.install"); _primaryAction = app.UpdateNow; break;
             case UpdatePhase.Failed:
@@ -836,9 +719,7 @@ internal sealed class UpdateCardRow : Row
         _primary.Enabled = enabled;
 
         bool showCancel = s.Phase is UpdatePhase.Checking or UpdatePhase.Downloading;
-        bool showPage = s.Phase == UpdatePhase.Failed && s.Error is not (UpdateError.NotWritable or UpdateError.NoAsset);
         if (_cancel.Visible != showCancel) { _cancel.Visible = showCancel; layout = true; }
-        if (_page.Visible != showPage) { _page.Visible = showPage; layout = true; }
 
         _bar.Fraction = s.Progress.Fraction;
         _steps.SetState(s.Phase switch

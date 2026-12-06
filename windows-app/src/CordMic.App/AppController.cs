@@ -474,10 +474,9 @@ internal sealed class AppController : ApplicationContext
     /// <summary>0.7.2: status for "no usable tethering adapter", with Samsung-first guidance (EN/ID).</summary>
     private static AppStatus TetherStatus(TetherDiagnosisResult t)
     {
-        var (title, detail, tip) = TetherDiagnosis.Keys(t.Link);
-        var help = TetherDiagnosis.HelpKey(t.Link) is { } hk ? L.T(hk) : null;
-        if (t.Link == TetherLink.DriverProblem) help = L.T("status.tether.steps") + "\n\n" + help;
-        return new(Health.Waiting, L.T(title), L.T(detail, t.ProblemCode), L.T(tip), help);
+        var (_, _, tip) = TetherDiagnosis.Keys(t.Link);
+        var (title, detail, help) = SettingsRowText.PhoneLink(t.Link, t.ProblemCode);
+        return new(Health.Waiting, title, detail, L.T(tip), help);
     }
 
     /// <summary>
@@ -885,9 +884,7 @@ internal sealed class AppController : ApplicationContext
     {
         get
         {
-            if (UsbEngineOff) return L.T("set.usbEngineOff");
-            if (!ExperimentalUsb) return L.T("status.usb.experimental");
-            return L.T("set.usbMode.auto");
+            return SettingsRowText.UsbStatus(UsbEngineOff, ExperimentalUsb);
         }
     }
 

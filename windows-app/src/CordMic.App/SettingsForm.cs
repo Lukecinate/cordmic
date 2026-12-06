@@ -23,7 +23,7 @@ internal sealed class SettingsForm : Form
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 500 };
     private SettingsPage _page;
     private readonly DpiResources<FontSet> _fonts;
-    private readonly PageWheelFilter _wheel;
+    private readonly WheelRouter _wheel;
 
     public SettingsPage Page => _page;
     /// <summary>Fonts for this window's current DPI (audit M7).</summary>
@@ -64,8 +64,7 @@ internal sealed class SettingsForm : Form
         _content = new PagePanel(this) { Dock = DockStyle.Fill, BackColor = Theme.Surface };
         Controls.Add(_content);
         Controls.Add(_nav);
-        _wheel = new PageWheelFilter(_content, _content);
-        Application.AddMessageFilter(_wheel);
+        _wheel = new WheelRouter(_content, _content); // hooks the page and every control added to it, now or later
 
         _refresh.Tick += (_, _) => RefreshNow();
         Load += (_, _) => { ApplyFonts(DeviceDpi, rebuild: false); ApplyInitialSize(); ShowPage(page); _refresh.Start(); };
@@ -94,7 +93,7 @@ internal sealed class SettingsForm : Form
     {
         if (disposing)
         {
-            Application.RemoveMessageFilter(_wheel);
+            _wheel.Dispose();
             _fonts.Dispose();
         }
         base.Dispose(disposing);
@@ -122,6 +121,8 @@ internal sealed class SettingsForm : Form
             int expected = SettingsCatalog.Items(p).Count();
             if (_content.RowCount != expected) throw new InvalidOperationException($"page {p}: {_content.RowCount} of {expected} rows built");
             if (_content.ContentHeight <= 0) throw new InvalidOperationException($"page {p}: empty layout");
+            var problems = UiAudit.Check($"page {p}", _content, _wheel);
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("; ", problems.Distinct()));
             yield return $"{p} @ {dpi * 100 / 96}%: {_content.RowCount} rows, {_content.ContentHeight} px";
         }
     }
@@ -312,8 +313,23 @@ internal sealed class SettingsForm : Form
         private void Arrange()
         {
             // Geometry comes from SettingsLayout.Compose (Core, unit-tested headless); this only measures and applies it.
+            // The page is laid out for the width it has WITH the scroll bar showing, so text never runs under the bar
+            // and the height we compute is the height we get. A layout request that arrives while we apply (WinForms
+            // resizing the page because the bar appeared) is not dropped: the pass repeats, at most three times.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                int w = SettingsLayout.LayoutWidth(ClientSize.Width, VerticalScroll.Visible, _f.Dpi);
+                ApplyGeometry(w);
+                bool again = _gate.TakePending() || SettingsLayout.LayoutWidth(ClientSize.Width, VerticalScroll.Visible, _f.Dpi) != w;
+                if (!again) break;
+            }
+            Invalidate();
+        }
+
+        private void ApplyGeometry(int width)
+        {
             var shown = _rows.Where(r => r.Wanted).ToList();
-            var g = SettingsLayout.Compose(ClientSize.Width, _f.Dpi, w => Row.Measure(_title, w), w => Row.Measure(_lead, w),
+            var g = SettingsLayout.Compose(width, _f.Dpi, w => Row.Measure(_title, w), w => Row.Measure(_lead, w),
                 shown.Select(r => (Func<int, int>)r.Arrange).ToList(), w => Row.Measure(_keys, w));
             int oy = AutoScrollPosition.Y;
             _title.SetBounds(g.Title.X, g.Title.Y + oy, g.Title.W, g.Title.H);
@@ -321,7 +337,6 @@ internal sealed class SettingsForm : Form
             for (int i = 0; i < shown.Count; i++) shown[i].SetBounds(g.Rows[i].X, g.Rows[i].Y + oy, g.Rows[i].W, g.Rows[i].H);
             _keys.SetBounds(g.Keys.X, g.Keys.Y + oy, g.Keys.W, g.Keys.H);
             if (AutoScrollMinSize.Height != g.Total) AutoScrollMinSize = new Size(0, g.Total);
-            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -423,15 +438,8 @@ internal class DoubleBufferedPanel : Panel
 /// <summary>Builds the control for one catalog item and binds it to <see cref="AppController"/>.</summary>
 internal static class RowFactory
 {
-    static string PhoneDataDetail(AppController app)
-    {
-        if (!app.HasTetherAdapter) return L.T("status.dataFail.noAdapter");
-        if (!app.MicOnly.HasAdapter) return L.T("status.dataUnknown.detail");
-        if (app.MicOnly.Blocked) return L.T("status.dataBlocked.detail");
-        string gap = MicOnlySnapshot.GapKey(app.MicOnly.Gap);
-        string item = string.IsNullOrEmpty(gap) ? L.T("status.dataFail.ignoreDefault") : L.T(gap);
-        return L.T("status.dataNotBlocked.detail", item);
-    }
+    static (string Line1, string? Line2) PhoneDataText(AppController app) =>
+        SettingsRowText.PhoneData(app.HasTetherAdapter, app.MicOnly.HasAdapter, app.MicOnly.Blocked, app.MicOnly.Gap);
     public static Row? Create(SettingsForm f, SettingItem item)
     {
         var app = f.App;
@@ -444,10 +452,7 @@ internal static class RowFactory
                 return new StatusRow(f, T(item.LabelKey), H(item), () => app.Status.Title, () => app.Status.Detail) { Guidance = () => app.Status.Help };
             case "phoneData":
                 return new StatusRow(f, T(item.LabelKey), H(item),
-                    () => !app.HasTetherAdapter ? L.T("menu.fixRoute.off")
-                        : app.MicOnly.Blocked ? L.T("status.dataBlocked")
-                        : L.T("status.dataNotBlocked"),
-                    () => PhoneDataDetail(app))
+                    () => PhoneDataText(app).Line1, () => PhoneDataText(app).Line2)
                 {
                     LineColor = () => !app.HasTetherAdapter ? Theme.Muted
                         : app.MicOnly.Blocked ? Theme.Accent
@@ -550,7 +555,7 @@ internal static class RowFactory
                     Caption = () => app.OptimizeRunning ? L.T("ui.cable.optimizeCancel") : L.T("ui.cable.optimize"),
                 };
             case "usbStatus":
-                return new StatusRow(f, T(item.LabelKey), H(item), () => app.UsbStatusText, () => L.T("set.usbMode.help"));
+                return new StatusRow(f, T(item.LabelKey), H(item), () => app.UsbStatusText, () => null);
             case "usbMode":
                 return new ChoiceRow(f, T(item.LabelKey), H(item),
                     () => new List<(object, string)>

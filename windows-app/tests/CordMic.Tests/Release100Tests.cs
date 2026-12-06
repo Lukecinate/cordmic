@@ -97,17 +97,19 @@ public class Release100Tests
     {
         var form = AppFile("src/CordMic.App/SettingsForm.cs");
         var rows = AppFile("src/CordMic.App/SettingsRows.cs");
-        Assert.Contains("new PageWheelFilter(_content, _content)", form);
-        Assert.Contains("Application.AddMessageFilter(_wheel)", form);
+        var router = AppFile("src/CordMic.App/WheelRouter.cs");
+        // 1.1.3: PageWheelFilter became WheelRouter (message filter plus recursive per-control forwarding).
+        Assert.Contains("new WheelRouter(_content, _content)", form);
         var dispose = Body(form, "protected override void Dispose(bool disposing)");
-        Assert.Contains("Application.RemoveMessageFilter(_wheel)", dispose);
-        Assert.Contains("class PageWheelFilter : IMessageFilter", rows);
-        var pre = Body(rows, "public bool PreFilterMessage(ref Message m)");
+        Assert.Contains("_wheel.Dispose()", dispose);
+        Assert.Contains("class WheelRouter : IMessageFilter", router);
+        Assert.Contains("Application.AddMessageFilter(this)", router);
+        Assert.Contains("Application.RemoveMessageFilter(this)", Body(router, "public void Dispose()"));
+        var pre = Body(router, "public bool PreFilterMessage(ref Message m)");
         Assert.Contains("WM_MOUSEWHEEL", pre);
-        Assert.Contains("ComboDropped", pre);
         Assert.Contains("_page.Wheel", pre);
         // Combos still keep the wheel while dropped down; TrackBar/ComboBox still forward otherwise.
-        Assert.Contains("if (root is ComboBox { DroppedDown: true, Visible: true }) return true;", rows);
+        Assert.Contains("if (root is ComboBox { DroppedDown: true, Visible: true }) return true;", router);
         Assert.Contains("protected override void WndProc(ref Message m) { if (!WheelGuard.Forward(this, ref m)) base.WndProc(ref m); }", rows);
         // WheelGuard also inspects the leaf, not only Parent (so a page itself can receive the wheel).
         var guard = Body(rows, "public static bool Forward(Control c, ref Message m)");

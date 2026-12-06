@@ -92,7 +92,7 @@ internal sealed class MainForm : Form
     {
         var fonts = _fonts.Current;
         Font = fonts.Body;
-        ClientSize = new Size(Sx(392), Sx(456));
+        ClientSize = new Size(Sx(392), Sx(480));
 
         double dpi = DeviceDpi;
         int headerH = HeaderLayout.Px(HeaderLayout.Height, dpi);
@@ -239,10 +239,10 @@ internal sealed class MainForm : Form
     {
         int w = ClientSize.Width;
         int pad = Sx(24);
-        // Orb sits just under the 56 px header (was 96) so the level meter + gain and the Settings link fit in 456 px.
+        // Orb sits just under the 56 px header (was 96) so the level meter + gain and the Settings link fit in 480 px.
         _orb.Location = new Point((w - _orb.Width) / 2, Sx(64));
         _state.SetBounds(Sx(32), _orb.Bottom + Sx(16), w - Sx(64), Sx(28));
-        _detail.SetBounds(pad, _state.Bottom + Sx(2), w - pad * 2, Sx(36)); // two short lines of tethering guidance
+        _detail.SetBounds(pad, _state.Bottom + Sx(2), w - pad * 2, Sx(60)); // 1.1.3: three lines; 1.1.1's two lines cut off the longer status sentences
         int y = _detail.Bottom + Sx(8);
         _levelLabel.SetBounds(pad, y, w - pad * 2, Sx(16));
         _meter.SetBounds(pad, _levelLabel.Bottom + Sx(4), w - pad * 2, Sx(10));
@@ -324,6 +324,19 @@ internal sealed class MainForm : Form
     {
         RebuildUi();
         if (_orb is null || _detail is null || _orb.IsDisposed) throw new InvalidOperationException("main window controls missing after rebuild");
+        // 1.1.3: every status sentence the main window can show must fit its three-line box (no cut-off text).
+        var tooLong = new List<string>();
+        foreach (var key in L.Table(L.Current).Keys.Where(k => k.StartsWith("status.", StringComparison.Ordinal) && k.EndsWith(".detail", StringComparison.Ordinal)))
+        {
+            var text = L.T(key, "50005", "12", "0", "10", "0", "0");
+            int h = TextRenderer.MeasureText(text, _detail.Font, new Size(Math.Max(1, _detail.Width), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            if (h > _detail.Height) tooLong.Add($"{key} needs {h}px of {_detail.Height}px");
+        }
+        if (tooLong.Count > 0) throw new InvalidOperationException("main window status text is cut off: " + string.Join("; ", tooLong));
+        var texts = new[] { _state.Text, _detail.Text, _levelLabel.Text, _gainLabel.Text, _settingsLink.Text };
+        var dup = TextDuplicates.Find(texts);
+        if (dup.Count > 0) throw new InvalidOperationException("main window repeats itself: " + dup[0].First + " ~ " + dup[0].Second);
+        if (_settingsLink.Bottom > ClientSize.Height || _gain.Bottom > _settingsLink.Top) throw new InvalidOperationException("main window controls overlap or run off the bottom");
     }
 
     private int Sx(int px) => (int)Math.Round(px * DeviceDpi / 96.0);

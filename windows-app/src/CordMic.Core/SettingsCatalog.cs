@@ -35,7 +35,7 @@ public static class SettingsCatalog
         {
             new("phone", SettingKind.Status, "set.phone", "set.phone.help"),
             new("phoneData", SettingKind.Status, "set.phoneData", "set.phoneData.help"),
-            new("usbStatus", SettingKind.Status, "set.usbStatus", "set.usbMode.help"),
+            new("usbStatus", SettingKind.Status, "set.usbStatus"),
             new("usbMode", SettingKind.Choice, "set.usbMode", "set.usbMode.help",
                 new[] { "set.usbMode.auto", "set.usbMode.usb", "set.usbMode.tether" }),
             new("usbEngineOff", SettingKind.Toggle, "set.usbEngineOff", "set.usbEngineOff.help"),
@@ -172,6 +172,17 @@ public static class SettingsLayout
         return new PageGeometry(w, title, lead, rects, keys, total + kh + padY);
     }
 
+    /// <summary>Logical width of the vertical scroll bar the page reserves (scaled with <see cref="Px"/>).</summary>
+    public const int ScrollBarWidth = 17;
+
+    /// <summary>
+    /// 1.1.3: the width a page is laid out for. It always leaves room for the scroll bar, whether or not the bar is
+    /// showing right now, so the text does not re-wrap (and the scroll range does not change) when the bar appears
+    /// or disappears. <paramref name="clientWidth"/> is the page's current client width.
+    /// </summary>
+    public static int LayoutWidth(int clientWidth, bool scrollBarShowing, double dpi) =>
+        Math.Max(Px(200, dpi), scrollBarShowing ? clientWidth : clientWidth - Px(ScrollBarWidth, dpi));
+
     /// <summary>True when the content needs the vertical scrollbar in a viewport of <paramref name="viewportH"/>.</summary>
     public static bool NeedsScroll(int contentH, int viewportH) => contentH > viewportH;
 
@@ -208,16 +219,28 @@ public sealed record PageGeometry(int TextWidth, PageRect Title, PageRect Lead, 
 /// </summary>
 public sealed class LayoutGate
 {
-    private bool _built, _running;
+    private bool _built, _running, _pending;
     public bool Built => _built;
     public void MarkBuilt() => _built = true;
 
+    /// <summary>
+    /// 1.1.3: true when a layout request arrived while a pass was running (for example WinForms resizing the page
+    /// because the scroll bar appeared). Before 1.1.3 such a request was dropped, so a page laid out for the wider
+    /// area stayed that way: text ran under the scroll bar and the scroll range came out too short.
+    /// </summary>
+    public bool Pending => _pending;
+
     public bool TryEnter()
     {
-        if (!_built || _running) return false;
+        if (!_built) return false;
+        if (_running) { _pending = true; return false; }
         _running = true;
+        _pending = false;
         return true;
     }
+
+    /// <summary>Clears the pending flag and reports whether a request was waiting.</summary>
+    public bool TakePending() { var p = _pending; _pending = false; return p; }
 
     public void Exit() => _running = false;
 }

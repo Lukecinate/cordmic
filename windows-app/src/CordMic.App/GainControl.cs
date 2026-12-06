@@ -6,7 +6,7 @@ namespace CordMic.App;
 /// <summary>
 /// 1.1.1 mic-gain editor: a flat knob, a slider and a numeric dB readout, all showing the same value.
 /// Double-click resets to 0 dB. Wheel and arrow keys move 0.5 dB (Shift: 0.1 dB).
-/// While this control is hovered or focused, the mouse wheel adjusts gain and does not scroll the Settings page.
+/// The mouse wheel adjusts gain only while the pointer is over it and it has focus (see <see cref="WantsWheel"/>); otherwise the Settings page scrolls.
 /// </summary>
 internal sealed class GainControl : Control, IPreferWheelValue
 {
@@ -45,7 +45,13 @@ internal sealed class GainControl : Control, IPreferWheelValue
         }
     }
 
-    public bool WantsWheel => _hover || ContainsFocus;
+    /// <summary>
+    /// The wheel adjusts gain while the pointer is over the control and, in the Settings page, only after the user
+    /// has clicked or tabbed into it. An unfocused gain editor lets the wheel scroll the page (1.1.1 captured the
+    /// wheel on hover, so the page stopped scrolling over it and a stray wheel could change the mic gain).
+    /// The compact editor on the main window has no page to scroll and keeps hover-to-adjust.
+    /// </summary>
+    public bool WantsWheel => _hover && (_compact || ContainsFocus);
 
     public void SetValueFromHost(double db)
     {
@@ -219,7 +225,7 @@ internal sealed class GainControl : Control, IPreferWheelValue
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         int steps = Math.Sign(e.Delta);
-        if (steps == 0) { base.OnMouseWheel(e); return; }
+        if (steps == 0 || !WantsWheel) { base.OnMouseWheel(e); return; } // not ours: the page's router scrolls it
         bool fine = (ModifierKeys & Keys.Shift) != 0;
         // Wheel away from the user (positive) raises the gain.
         Commit(VoiceChain.NudgeGain(_db, steps, fine), true);
