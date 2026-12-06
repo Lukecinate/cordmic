@@ -41,6 +41,7 @@ working. Android `versionCode` is 29 / `versionName` 1.1.3.
   the PC's value wins. The wire format is unchanged and older 1.1.2 peers keep working (they just keep the old tie).
 - Phone: a gain change could briefly be reported with its new revision but the old value, so the PC kept the old one.
 - Phone: a gain set from the PC is now saved, so the next Start uses what the screen showed.
+- Release process: `SHA256SUMS` no longer lists itself with the hash of an empty file.
 
 ### Added
 - Gain sync tests on both platforms (follow rule, tie rule, revision ordering, wire vectors).

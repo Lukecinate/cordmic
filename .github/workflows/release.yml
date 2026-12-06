@@ -252,7 +252,8 @@ jobs:
       - name: SHA256SUMS and unsigned manifest
         run: |
           set -euo pipefail
-          bash tools/release/hash-assets.sh artifacts > artifacts/SHA256SUMS
+          bash tools/release/hash-assets.sh artifacts > SHA256SUMS.new
+          mv SHA256SUMS.new artifacts/SHA256SUMS
           VERSION=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' windows-app/src/CordMic.App/CordMic.App.csproj | head -1)
           CHANNEL=stable
           case "$VERSION" in *-beta*|*-rc*) CHANNEL=beta ;; esac
