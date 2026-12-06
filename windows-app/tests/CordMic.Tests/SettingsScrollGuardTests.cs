@@ -138,6 +138,28 @@ public class SettingsScrollGuardTests
     }
 
     [Fact]
+    public void GainEditor_WheelNeedsFocus_ButFocusNeverBlocksTheOtherDevice()
+    {
+        // 1.1.1 tied both rules to focus: the page did not scroll over the editor AND the readout stopped following
+        // the phone. They are separate rules: the wheel needs hover + focus, remote updates only wait for a drag or a
+        // fresh edit. Keep both.
+        var gain = Src("GainControl.cs");
+        var follow = Body(gain, "public bool MayFollowHost");
+        foreach (var word in new[] { "Focus", "Focused", "WantsWheel", "_hover" })
+            Assert.DoesNotContain(word, follow);
+        Assert.Contains("GainFollow.MayFollowHost(", gain);
+        foreach (var (file, text) in AppSources())
+        {
+            if (file == "GainControl.cs") continue;
+            Assert.DoesNotMatch(@"_gain\.(ContainsFocus|Focused)\b", text);
+            Assert.DoesNotMatch(@"if\s*\(\s*!?_gain\.Capture", text);
+        }
+        Assert.Contains("_gain.MayFollowHost", Src("MainForm.cs"));
+        Assert.Contains("_gain.MayFollowHost", Src("SettingsRows.cs"));
+        Assert.Contains("_lastUserEditMs = Environment.TickCount64", gain);
+    }
+
+    [Fact]
     public void ThereIsExactlyOneMessageFilter_AndItCoversEveryControlAddedLater()
     {
         int filters = 0;
