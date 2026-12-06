@@ -4,6 +4,42 @@ All notable changes to CordMic are documented here. Versions follow [Semantic Ve
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-06
+
+Fixes the Windows Settings window: the page could stop short of its content or scroll badly, text was repeated on the
+Connection and Updates pages, and long status sentences were cut off in the main window. The phone app and the wire
+protocol are unchanged (protocol version 2); Android `versionCode` is 29 / `versionName` 1.1.3 only so that both
+platforms carry the same number.
+
+### Fixed
+- Settings: a page that needed a scroll bar was laid out for the width it had before the bar appeared. The bar then
+  made the page narrower, but the layout was not redone, so text and switches ran under the bar and the scroll range
+  was calculated for fewer wrapped lines and ended above the last rows. Pages are now laid out for the width with the
+  bar showing, whether or not it is showing, and a layout request that arrives while the page is being laid out is no
+  longer dropped.
+- Settings: the mouse wheel is handled in one place (`WheelRouter`) with one rule (`WheelPolicy`). The page scrolls from
+  anywhere over it; every control in the page, including ones added later at any depth, forwards the wheel, and wheel
+  messages that bypass the message loop (some touchpad drivers) are covered too. Only an open drop-down list keeps the
+  wheel, and the mic-gain editor keeps it only while it is focused and under the pointer (1.1.1 took the wheel on
+  hover, so the page stopped scrolling over it and a stray wheel could change the gain).
+- Settings text that repeated itself was removed. Connection: the USB tethering sentence was shown in the Phone row
+  three times (status detail, step list, help line); "Connect the phone with USB tethering first" appeared twice, the
+  second time in lower case; the long USB paragraph appeared under both USB status and USB connection; the USB status
+  line read "Turn off the USB engine", the label of the switch below it; "Phone data: blocked" repeated its title.
+  Updates: the download-page link appeared in the update card and as its own row; in Indonesian the card title repeated
+  the page title. Wording that only made sense to the developers (hardware gate G-M1, "like 0.7.2") is gone.
+- Main window: status sentences of more than two lines (for example "USB tethering is off") were cut off; the text box
+  holds three lines now and the window is a little taller.
+- Settings: label heights have two extra pixels, and the Delay or stability buttons stack when a caption would not fit,
+  so nothing is clipped at 125 to 150 % scaling.
+
+### Added
+- Tests that fail when a control in any Settings page cannot forward the wheel, when a control class takes the wheel
+  on its own, when two visible texts on a page repeat each other (case, spacing and punctuation ignored, every live
+  state of the Phone, Phone data, USB status and update rows, English and Indonesian), or when the page layout can come
+  out shorter than its content. `CordMic.exe --self-test-ui` now runs the same checks on the real controls (wheel
+  hooks, repeated text, cut-off text, rows sticking out, scroll range) at 100, 150 and 200 %.
+
 ## [1.1.2] - 2026-12-06
 
 Security fixes from an internal review of the network, pairing and installer paths, and a fix for the phone app

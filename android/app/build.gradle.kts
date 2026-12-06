@@ -23,8 +23,8 @@ android {
         applicationId = "dev.cordmic"
         minSdk = 29
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.1.2"
+        versionCode = 29
+        versionName = "1.1.3"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
     }

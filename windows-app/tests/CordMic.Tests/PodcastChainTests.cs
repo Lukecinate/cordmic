@@ -523,15 +523,15 @@ public class Release110Tests
     }
 
     [Fact]
-    public void AppVersion_Is112_VersionCode28_Protocol2()
+    public void AppVersion_Is113_VersionCode29_Protocol2()
     {
         var root = PodcastChainTests.RepoRoot();
         var csproj = File.ReadAllText(Path.Combine(root, "windows-app/src/CordMic.App/CordMic.App.csproj"));
-        Assert.Contains("<Version>1.1.2</Version>", csproj);
+        Assert.Contains("<Version>1.1.3</Version>", csproj);
         var gradle = File.ReadAllText(Path.Combine(root, "android/app/build.gradle.kts"));
-        Assert.Contains("versionCode = 28", gradle);
-        Assert.Contains("versionName = \"1.1.2\"", gradle);
-        Assert.Equal(2, Protocol.Version); // protocol v2 ships with 1.1.2; 1.1.1 and older speak version 1
+        Assert.Contains("versionCode = 29", gradle);
+        Assert.Contains("versionName = \"1.1.3\"", gradle);
+        Assert.Equal(2, Protocol.Version); // protocol v2 shipped with 1.1.2 and is unchanged in 1.1.3; 1.1.1 and older speak version 1
         Assert.False(CordMic.Core.Usb.UsbEngineGate.HardwareGateGm1Passed);
     }
 }

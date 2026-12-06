@@ -461,7 +461,7 @@ use** and the log says `warning: Windows routes PC internet through the phone (m
 let the PC use the phone's internet on purpose, create an empty file `%ProgramData%\CordMic\allow-phone-internet`
 (administrator); the next run of the task restores DHCP DNS and the default routes. Uninstalling restores them too.
 
-**Settings page does not scroll with the mouse wheel.** In 0.8.0 betas the wheel only moved the page when the cursor was over a slider, a combo box, or a sliver of empty padding. 1.0.0 forwards the wheel from every control on the page, and Page Up / Page Down also scroll.
+**Settings page does not scroll with the mouse wheel.** In 0.8.0 betas the wheel only moved the page when the cursor was over a slider, a combo box, or a sliver of empty padding. 1.0.0 forwards the wheel from every control on the page, and Page Up / Page Down also scroll. 1.1.3 routes the wheel through one router that covers every control (including ones added later), reserves room for the scroll bar so the page always scrolls to its last row, and only an open list or a focused mic-gain editor keeps the wheel.
 
 **Settings window does not open.** 0.7.0 and 0.7.1 closed the Settings window with an error on some PCs; 0.7.2
 fixes it and, if Settings ever fails again, logs `settings window failed: …` and shows a message instead of closing.
@@ -698,6 +698,7 @@ Without a phone, `python sim_sender.py --host 127.0.0.1 --seconds 10` sends a 44
 
 | Version | Highlights |
 |---|---|
+| 1.1.3 | Windows Settings window: page scrolls to the end of its content and with the mouse wheel from anywhere, no repeated text, nothing cut off; no protocol change |
 | 1.1.2 | Phone app keeps streaming after it is closed; protocol version 2 (mutual pairing with a 10-character code, per-packet tags, endpoint-bound peers) and installer hardening, so phone and PC must both be 1.1.2 |
 | 1.1.1 | Manual mic gain −24 to +24 dB (default 0 dB, knob and slider), no auto-boost, limiter and true-peak guard at −10 dBFS so the meter stays below yellow (−9 dBFS); optional GainExt on the wire |
 | 1.1.0 | Podcast voice chain in every preset (gated AGC, dynamic EQ, compressor, look-ahead limiter, dereverb, dialog isolation, true-peak guard), on by default with a Settings switch; release workflow skips SignPath cleanly |

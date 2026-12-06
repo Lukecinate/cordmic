@@ -701,6 +701,7 @@ mensimulasikan link buruk).
 
 | Versi | Sorotan |
 |---|---|
+| 1.1.3 | Jendela Pengaturan Windows: halaman bisa digulir sampai akhir dan dengan roda tetikus dari mana saja, tanpa teks berulang atau terpotong; protokol tidak berubah |
 | 1.1.2 | Aplikasi HP tetap streaming setelah ditutup; protokol versi 2 (pairing dua arah dengan kode 10 karakter, tag per paket, peer terikat endpoint) dan penguatan installer, jadi HP dan PC harus sama-sama 1.1.2 |
 | 1.1.1 | Gain mic manual −24 sampai +24 dB (bawaan 0 dB, knob dan penggeser), tanpa auto-boost, limiter dan penjaga true-peak di −10 dBFS agar meter tetap di bawah zona kuning (−9 dBFS); GainExt opsional pada kabel |
 | 1.1.0 | Rantai suara podcast di setiap preset (AGC bergerbang, EQ dinamis, kompresor, limiter look-ahead, dereverb, isolasi dialog, penjaga true-peak), aktif secara bawaan dengan sakelar di Pengaturan; workflow rilis melewati SignPath dengan bersih |
