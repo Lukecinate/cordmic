@@ -53,6 +53,15 @@ internal sealed class GainControl : Control, IPreferWheelValue
     /// </summary>
     public bool WantsWheel => _hover && (_compact || ContainsFocus);
 
+    private long? _lastUserEditMs;
+
+    /// <summary>
+    /// True when the other device may move this control. Keyboard focus and the pointer resting on it do not count:
+    /// the control keeps focus after the first click, which froze the readout in 1.1.1 and 1.1.2. Only a drag in
+    /// progress or an edit made a moment ago holds it back.
+    /// </summary>
+    public bool MayFollowHost => GainFollow.MayFollowHost(_knobDown || _barDown || Capture, Environment.TickCount64, _lastUserEditMs);
+
     public void SetValueFromHost(double db)
     {
         Value = db; // does not raise ValueChanged
@@ -65,7 +74,11 @@ internal sealed class GainControl : Control, IPreferWheelValue
         _db = v;
         UpdateAccessible();
         Invalidate();
-        if (fromUser) ValueChanged?.Invoke(_db);
+        if (fromUser)
+        {
+            _lastUserEditMs = Environment.TickCount64;
+            ValueChanged?.Invoke(_db);
+        }
     }
 
     private void UpdateAccessible()

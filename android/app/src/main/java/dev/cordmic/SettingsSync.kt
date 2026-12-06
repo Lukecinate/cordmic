@@ -10,7 +10,10 @@ data class FieldRev(val seq: Int = 0, val origin: SyncOrigin = SyncOrigin.PC) {
     companion object { val None = FieldRev() }
 }
 
-/** Last-write-wins sync. Higher sequence wins; equal sequences (echo or conflict) are ignored. */
+/**
+ * Last-write-wins sync. Higher sequence wins. An equal sequence from the same writer is an echo and is ignored; an equal
+ * sequence from different writers is a simultaneous edit, which the PC wins on both sides.
+ */
 object SettingsSync {
     const val MAGIC: Byte = 0xC6.toByte()
     const val VERSION: Byte = 1
@@ -46,7 +49,10 @@ object SettingsSync {
     fun shouldApply(local: FieldRev, remote: FieldRev, localBusy: Boolean = false): Boolean {
         if (localBusy) return false
         if (remote.seq == 0) return false
-        return seqAhead(remote.seq, local.seq)
+        if (seqAhead(remote.seq, local.seq)) return true
+        // Same sequence from the other writer is a simultaneous edit (for example the phone moved the gain before its
+        // first PING arrived). Both sides must pick the same winner or they stay different for good: the PC wins.
+        return remote.seq == local.seq && remote.origin == SyncOrigin.PC && local.origin == SyncOrigin.PHONE
     }
 
     fun write(dst: ByteArray, off: Int, flags2: Int, revs: Array<FieldRev>): Int {

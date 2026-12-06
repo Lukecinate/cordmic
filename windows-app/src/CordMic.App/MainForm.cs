@@ -314,7 +314,7 @@ internal sealed class MainForm : Form
         _meter.Dbfs = _app.InputLevelDbfs;
         _levelLabel.Text = L.T("ui.levelValue",
             _app.InputLevelDbfs <= -60 ? L.T("ui.levelSilent") : $"{_app.InputLevelDbfs:0} dBFS");
-        if (!_gain.Capture && !_gain.ContainsFocus)
+        if (_gain.MayFollowHost)
             _gain.SetValueFromHost(_app.DisplayedGain);
         RefreshUpdateDot();
     }

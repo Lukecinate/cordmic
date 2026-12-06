@@ -443,7 +443,7 @@ class MainActivity : AppCompatActivity() {
         showDetected()
         val liveStreamer = MicService.current
         if (liveStreamer == null) speechLowWarning.visibility = android.view.View.GONE
-        if (liveStreamer != null && !gain.hasFocus()) {
+        if (liveStreamer != null) {
             applyingRemote = true
             val wantIdx = ncModes.indexOfFirst { it.first == liveStreamer.noiseMode }.let { if (it < 0) ncModeIndex else it }
             if (wantIdx != ncModeIndex) { ncModeIndex = wantIdx; showNcMode() }
@@ -452,8 +452,13 @@ class MainActivity : AppCompatActivity() {
             if (frontFocus.isChecked != liveStreamer.frontFocus) frontFocus.isChecked = liveStreamer.frontFocus
             if (frontFocusAr.isChecked != liveStreamer.frontFocusAr) frontFocusAr.isChecked = liveStreamer.frontFocusAr
             speechLowWarning.visibility = if (liveStreamer.speechLow) android.view.View.VISIBLE else android.view.View.GONE
+            // The PC may have changed the gain: follow it unless the user is dragging or has just edited it. Keeping
+            // focus does not hold the control back (it keeps focus after the first touch).
             val g = VoiceChain.clampGain(liveStreamer.gainDb)
-            if (kotlin.math.abs(gain.value - g) >= 0.05) gain.setValueFromHost(g)
+            if (gain.mayFollowHost() && kotlin.math.abs(gain.value - g) >= 0.05) {
+                gain.setValueFromHost(g)
+                getPreferences(MODE_PRIVATE).edit().putFloat("gain", g.toFloat()).apply()
+            }
             applyingRemote = false
         }
 

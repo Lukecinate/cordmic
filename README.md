@@ -698,7 +698,7 @@ Without a phone, `python sim_sender.py --host 127.0.0.1 --seconds 10` sends a 44
 
 | Version | Highlights |
 |---|---|
-| 1.1.3 | Windows Settings window: page scrolls to the end of its content and with the mouse wheel from anywhere, no repeated text, nothing cut off; no protocol change |
+| 1.1.3 | Mic gain follows the other device (PC and phone); Windows Settings window: page scrolls to the end of its content and with the mouse wheel from anywhere, no repeated text, nothing cut off; no protocol change |
 | 1.1.2 | Phone app keeps streaming after it is closed; protocol version 2 (mutual pairing with a 10-character code, per-packet tags, endpoint-bound peers) and installer hardening, so phone and PC must both be 1.1.2 |
 | 1.1.1 | Manual mic gain −24 to +24 dB (default 0 dB, knob and slider), no auto-boost, limiter and true-peak guard at −10 dBFS so the meter stays below yellow (−9 dBFS); optional GainExt on the wire |
 | 1.1.0 | Podcast voice chain in every preset (gated AGC, dynamic EQ, compressor, look-ahead limiter, dereverb, dialog isolation, true-peak guard), on by default with a Settings switch; release workflow skips SignPath cleanly |

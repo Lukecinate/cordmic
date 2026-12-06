@@ -338,7 +338,7 @@ internal sealed class GainRow : Row
     public override bool RefreshValue()
     {
         base.RefreshValue();
-        if (!_gain.Capture && !_gain.Focused && !_gain.WantsWheel)
+        if (_gain.MayFollowHost)
         {
             double v = _get();
             if (SettingsPresentation.GainChanged(_gain.Value, v))

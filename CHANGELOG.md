@@ -6,10 +6,10 @@ All notable changes to CordMic are documented here. Versions follow [Semantic Ve
 
 ## [1.1.3] - 2026-12-06
 
-Fixes the Windows Settings window: the page could stop short of its content or scroll badly, text was repeated on the
-Connection and Updates pages, and long status sentences were cut off in the main window. The phone app and the wire
-protocol are unchanged (protocol version 2); Android `versionCode` is 29 / `versionName` 1.1.3 only so that both
-platforms carry the same number.
+Fixes the mic gain not staying in sync between the PC and the phone, and the Windows Settings window: the page could
+stop short of its content or scroll badly, text was repeated on the Connection and Updates pages, and long status
+sentences were cut off in the main window. The wire protocol is unchanged (protocol version 2) and a 1.1.2 peer keeps
+working. Android `versionCode` is 29 / `versionName` 1.1.3.
 
 ### Fixed
 - Settings: a page that needed a scroll bar was laid out for the width it had before the bar appeared. The bar then
@@ -32,8 +32,18 @@ platforms carry the same number.
   holds three lines now and the window is a little taller.
 - Settings: label heights have two extra pixels, and the Delay or stability buttons stack when a caption would not fit,
   so nothing is clipped at 125 to 150 % scaling.
+- Mic gain did not stay in sync between the PC and the phone. Both apps stopped updating their gain control once
+  the user had touched it, because the control kept keyboard focus and a refresh skipped any control that had focus.
+  The PC window and the phone now follow the other device unless the control is being dragged or was edited in the
+  last 1.5 s. On the phone, the same check also froze the noise, clarity, auto-volume and front-focus switches.
+- A gain change made on the phone before the first PC packet arrived left the two sides at different values for good
+  (both revisions were 1, each side ignored the other). A simultaneous edit now resolves the same way on both sides:
+  the PC's value wins. The wire format is unchanged and older 1.1.2 peers keep working (they just keep the old tie).
+- Phone: a gain change could briefly be reported with its new revision but the old value, so the PC kept the old one.
+- Phone: a gain set from the PC is now saved, so the next Start uses what the screen showed.
 
 ### Added
+- Gain sync tests on both platforms (follow rule, tie rule, revision ordering, wire vectors).
 - Tests that fail when a control in any Settings page cannot forward the wheel, when a control class takes the wheel
   on its own, when two visible texts on a page repeat each other (case, spacing and punctuation ignored, every live
   state of the Phone, Phone data, USB status and update rows, English and Indonesian), or when the page layout can come
